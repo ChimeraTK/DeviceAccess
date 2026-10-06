@@ -165,13 +165,23 @@
 
     check_process_termination $PID_STILL_RUNNING_PROCESS 20 SIGINT STILLRUNNING
 
-    # Test if memory has been deleted.
+    # Test if memory has been deleted. This must run before every test which opens the instance, because opening it
+    # would clean up any leftover segments and mask the cleanup failure.
     ./testSharedDummyBackendExt --run_test=SharedDummyBackendTestSuite/testVerifyMemoryDeleted
     CLEANUP_RESULT=$?
 
     if [[ $CLEANUP_RESULT -ne 0  ]]; then
         echo "Testing PID management if SharedDummyBackend failed. Shared memory has not been cleaned up properly."
 	        TEST_RESULT=$(( $TEST_RESULT + 8 ))
+    fi
+
+    # The layout version of the segment name and the chunk segments are checked as well.
+    ./testSharedDummyBackendExt --run_test=SharedDummyBackendTestSuite/testLayoutVersionPartOfSegmentName:SharedDummyBackendTestSuite/testChunkSegmentsAppearAndVanish
+    CLEANUP_RESULT=$?
+
+    if [[ $CLEANUP_RESULT -ne 0 ]]; then
+        echo "Testing PID Management of SharedDummyBackend failed. The segment names or the chunk segments are wrong."
+        TEST_RESULT=$(( $TEST_RESULT + 8 ))
     fi
 
     exit $TEST_RESULT
