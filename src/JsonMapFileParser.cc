@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <variant>
 #include <vector>
@@ -43,10 +44,6 @@ namespace ChimeraTK::detail {
     return {controllerType, controllerDescription};
   }
 
-  /********************************************************************************************************************/
-
-  struct JsonAddressSpaceEntry;
-
   struct JsonMapFileParser::Imp {
     std::pair<NumericAddressedRegisterCatalogue, MetadataCatalogue> parse(std::ifstream& stream);
 
@@ -72,35 +69,41 @@ namespace ChimeraTK::detail {
   /********************************************************************************************************************/
   /********************************************************************************************************************/
 
-  // map Access enum to JSON as strings. Need to redefine the strongly typed enums as old-fashioned ones....
-  enum Access {
-    READ_ONLY = int(NumericAddressedRegisterInfo::Access::READ_ONLY),
-    WRITE_ONLY = int(NumericAddressedRegisterInfo::Access::WRITE_ONLY),
-    READ_WRITE = int(NumericAddressedRegisterInfo::Access::READ_WRITE),
-    accessNotSet
-  };
-  NLOHMANN_JSON_SERIALIZE_ENUM(
-      Access, {{Access::READ_ONLY, "RO"}, {Access::READ_WRITE, "RW"}, {Access::WRITE_ONLY, "WO"}})
-
-  /********************************************************************************************************************/
-
-  // map RepresentationType enum to JSON as strings
-  enum RepresentationType {
-    VOID = int(NumericAddressedRegisterInfo::Type::VOID),
-    FIXED_POINT = int(NumericAddressedRegisterInfo::Type::FIXED_POINT),
-    IEEE754 = int(NumericAddressedRegisterInfo::Type::IEEE754),
-    ASCII = int(NumericAddressedRegisterInfo::Type::ASCII),
-    representationNotSet
-  };
-  NLOHMANN_JSON_SERIALIZE_ENUM(RepresentationType,
-      {{RepresentationType::FIXED_POINT, "fixedPoint"}, {RepresentationType::IEEE754, "IEEE754"},
-          {RepresentationType::VOID, "void"}, {RepresentationType::ASCII, "string"}})
-
-  /********************************************************************************************************************/
-
   // map AddressType enum to JSON as strings
-  enum AddressType { IO, DMA, addressTypeNotSet };
+  enum AddressType { IO, DMA };
   NLOHMANN_JSON_SERIALIZE_ENUM(AddressType, {{AddressType::IO, "IO"}, {AddressType::DMA, "DMA"}})
+
+  /********************************************************************************************************************/
+
+} // namespace ChimeraTK::detail
+
+// The catalogue enums are serialised from the strings of the map file. The serialisers are declared in namespace
+// ChimeraTK, next to the enums, so that NLOHMANN_JSON_SERIALIZE_ENUM finds them by argument-dependent lookup; they live
+// in this translation unit, which is the only place the map file parser interprets the strings.
+namespace ChimeraTK {
+
+  NLOHMANN_JSON_SERIALIZE_ENUM(NumericAddressedRegisterInfo::Access,
+      {{NumericAddressedRegisterInfo::Access::READ_ONLY, "RO"},
+          {NumericAddressedRegisterInfo::Access::READ_WRITE, "RW"},
+          {NumericAddressedRegisterInfo::Access::WRITE_ONLY, "WO"}})
+
+  /********************************************************************************************************************/
+
+  NLOHMANN_JSON_SERIALIZE_ENUM(NumericAddressedRegisterInfo::Type,
+      {{NumericAddressedRegisterInfo::Type::FIXED_POINT, "fixedPoint"},
+          {NumericAddressedRegisterInfo::Type::IEEE754, "IEEE754"}, {NumericAddressedRegisterInfo::Type::VOID, "void"},
+          {NumericAddressedRegisterInfo::Type::ASCII, "string"}})
+
+  /********************************************************************************************************************/
+
+} // namespace ChimeraTK
+
+namespace ChimeraTK::detail {
+
+  /********************************************************************************************************************/
+
+  using CatalogueAccess = NumericAddressedRegisterInfo::Access;
+  using CatalogueType = NumericAddressedRegisterInfo::Type;
 
   /********************************************************************************************************************/
 
@@ -132,20 +135,31 @@ namespace ChimeraTK::detail {
   };
 
   /********************************************************************************************************************/
+
+  /// The storage bar of an address: its channel, plus 13 for a DMA address.
+  static size_t barFor(AddressType type, size_t channel) {
+    return channel + (type == AddressType::DMA ? 13 : 0);
+  }
+
+  /********************************************************************************************************************/
+
+  /// The catalogue form of a JSON selector, with the dotted alternative separator its register path uses.
+  static NumericAddressedRegisterInfo::SelectedBy convertSelectedBy(const auto& selectedBy) {
+    RegisterPath selectorPath(selectedBy.regPath);
+    selectorPath.setAltSeparator(".");
+    return {selectorPath, selectedBy.value};
+  }
+
+  /********************************************************************************************************************/
   /********************************************************************************************************************/
 
   /** Representation of an entry in the "addressSpace" section, can be either a register or a module (or both) */
 
-  struct JsonAddressSpaceEntry {
-    std::string engineeringUnit;
-    std::string description;
-    Access access{Access::accessNotSet};
-    // Whether the entry declares an interrupt: a numeric id array or a register name. A present field holds one of
-    // the two non-empty forms, which fill() enforces.
-    std::optional<NumericAddressedRegisterInfo::InterruptId> triggeredByInterrupt;
-    size_t numberOfElements{1};
-    size_t bytesPerElement{0};
-
+  class JsonAddressSpaceEntry {
+   public:
+    // The entry as the map file gives it, the values it inherits from its parent, which are resolved by the getters,
+    // and the fill and validate steps. The data members keep the JSON key names, so the macro below derives the keys
+    // from the member names.
     struct DoubleBufferingInfo {
       struct SecondAddress {
         AddressType type{AddressType::DMA};
@@ -163,8 +177,8 @@ namespace ChimeraTK::detail {
       void fill(NumericAddressedRegisterInfo& info) const {
         info.doubleBuffer->address = secondaryBufferAddress.offset.v;
         // The two buffers of a double-buffered register must live on the same BAR.
-        size_t secondaryBar =
-            secondaryBufferAddress.channel + (secondaryBufferAddress.type == AddressType::DMA ? 13 : 0);
+        const size_t secondaryBar =
+            ChimeraTK::detail::barFor(secondaryBufferAddress.type, secondaryBufferAddress.channel);
         if(secondaryBar != info.bar) {
           throw ChimeraTK::logic_error("Register " + info.pathName +
               ": double-buffered registers whose two buffers lie on different BARs are not supported (primary "
@@ -179,47 +193,42 @@ namespace ChimeraTK::detail {
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(
           DoubleBufferingInfo, secondaryBufferAddress, enableRegister, readBufferRegister, index)
     };
-    std::optional<DoubleBufferingInfo> doubleBuffering;
 
+    /**
+     * The address of an entry, and the resolved address getAddress() returns. The same type serves both, so a resolved
+     * one is only as complete as getAddress() forms it: it carries all three fields, while parsing rejects an own
+     * address without an offset.
+     */
     struct Address {
-      AddressType type{AddressType::IO};
-      size_t channel{0};
-      HexValue offset{std::numeric_limits<size_t>::max()};
-
-      void fill(NumericAddressedRegisterInfo& info) const {
-        assert(type != AddressType::addressTypeNotSet);
-        info.address = offset.v;
-        info.bar = channel + (type == AddressType::DMA ? 13 : 0);
-      }
+      std::optional<AddressType> type;
+      std::optional<size_t> channel;
+      std::optional<HexValue> offset;
 
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Address, type, channel, offset)
-    } address{AddressType::addressTypeNotSet};
+    };
+
+    /// The bar of an entry's address, with the base's IO and channel 0 defaults applied to the omitted fields.
+    static size_t barFor(const Address& address);
 
     // Basic representation without sub elements
     struct Representation {
-      RepresentationType type{RepresentationType::FIXED_POINT};
-      uint32_t width{type != RepresentationType::representationNotSet ? 32U : 0U};
+      CatalogueType type{CatalogueType::FIXED_POINT};
+      uint32_t width{32U};
       int32_t fractionalBits{0};
       bool isSigned{false};
       uint32_t bitShift{0};
 
       void fill(NumericAddressedRegisterInfo& info, size_t offset, size_t bytesPerElem) const {
-        if(type != RepresentationType::representationNotSet) {
-          info.channels.emplace_back(8 * offset, NumericAddressedRegisterInfo::Type(type), width, fractionalBits,
-              type != RepresentationType::IEEE754 ? isSigned : true,
-              DataType("int" + std::to_string(bytesPerElem * 8)));
-          info.channels.back().bitOffset += bitShift;
-          if(bitShift != 0) {
-            info.isBitRange = true;
-          }
-        }
-        else {
-          Representation().fill(info, offset, bytesPerElem);
+        info.channels.emplace_back(8 * offset, type, width, fractionalBits,
+            type != CatalogueType::IEEE754 ? isSigned : true, DataType("int" + std::to_string(bytesPerElem * 8)));
+        info.channels.back().bitOffset += bitShift;
+        if(bitShift != 0) {
+          info.isBitRange = true;
         }
       }
 
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Representation, type, width, fractionalBits, isSigned, bitShift)
-    } representation{RepresentationType::representationNotSet};
+    };
 
     // 'register' is a C++ keyword, so the JSON member is deserialized manually into 'regPath'.
     struct SelectedBy {
@@ -255,14 +264,21 @@ namespace ChimeraTK::detail {
       std::optional<SelectedBy> selectedBy;
       std::map<std::string, ChannelChild> children;
 
+      /// The selector of this channel: its own where it gives one, the inherited one otherwise.
+      [[nodiscard]] std::optional<NumericAddressedRegisterInfo::SelectedBy> resolvedSelectedBy(
+          const std::optional<SelectedBy>& inherited) const {
+        if(selectedBy) {
+          return convertSelectedBy(*selectedBy);
+        }
+        if(inherited) {
+          return convertSelectedBy(*inherited);
+        }
+        return std::nullopt;
+      }
+
       void fill(NumericAddressedRegisterInfo& info, const std::optional<SelectedBy>& inheritedSelectedBy) const {
         representation.fill(info, offset, bytesPerElement);
-        if(selectedBy || inheritedSelectedBy) {
-          const auto& selected = selectedBy ? *selectedBy : *inheritedSelectedBy;
-          RegisterPath selReg(selected.regPath);
-          selReg.setAltSeparator(".");
-          info.channels.back().selectedBy.emplace(selReg, selected.value);
-        }
+        info.channels.back().selectedBy = resolvedSelectedBy(inheritedSelectedBy);
       }
 
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(
@@ -279,6 +295,58 @@ namespace ChimeraTK::detail {
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(ChannelChild, engineeringUnit, description, representation)
     };
 
+    /// The fully qualified path of the entry, recorded by addInfos() before it validates the entry.
+    [[nodiscard]] const RegisterPath& getPath() const { return _fullPath; }
+
+    /**
+     * The address the entry resolves, or std::nullopt where no address applies. An own address keeps its offset and
+     * takes type and channel from the parent, or the IO/0 default where no entry above gives one. A void-typed entry
+     * has no address, which stops the inheritance for its children.
+     */
+    [[nodiscard]] std::optional<Address> getAddress() const;
+
+    /// Whether the entry gives a representation of any kind, or an own address.
+    [[nodiscard]] bool isRegister() const { return representation.has_value() || address.has_value(); }
+
+    /// Whether a present representation has the type 'void'.
+    [[nodiscard]] bool isVoid() const { return representation && representation->type == CatalogueType::VOID; }
+
+    /**
+     * The interrupt id the entry resolves, or std::nullopt where it takes none. An own id wins, otherwise the parent's
+     * id is taken; an own access suppresses the inheritance, since the pair is inherited together.
+     */
+    [[nodiscard]] std::optional<NumericAddressedRegisterInfo::InterruptId> getTriggeredByInterrupt() const;
+
+    /// The access the entry resolves: its own, INTERRUPT where it takes an interrupt id, else the parent's, else RW.
+    [[nodiscard]] CatalogueAccess getAccess() const;
+
+    /**
+     * Whether the entry takes the geometry from its parent: it omits its whole address, gives no channels and has a
+     * parent.
+     */
+    [[nodiscard]] bool inheritsGeometry() const { return !address && channels.empty() && (_parent != nullptr); }
+
+    /// The number of elements the entry resolves, 0 for a void-typed one.
+    [[nodiscard]] size_t getNumberOfElements() const;
+
+    /// The size of an element in bytes the entry resolves, 0 for a void-typed one.
+    [[nodiscard]] size_t getElementBytes() const;
+
+    /// The element pitch in bits the entry resolves: its own pitch where it gives channels, else its own element size.
+    [[nodiscard]] size_t getElementPitchBits() const;
+
+    /// The selector the entry resolves: its own, else the parent's, which reaches every register and channel below the
+    /// entry that declares it.
+    [[nodiscard]] std::optional<SelectedBy> getSelectedBy() const;
+
+    void validate() const;
+
+    /// Reject an own interrupt that is an empty id array or an empty register name, so no id-less interrupt register
+    /// is created. The schema forbids both, but the parser does not validate against it.
+    void rejectEmptyTriggeredByInterrupt(const std::string& path) const;
+
+    void fill(NumericAddressedRegisterInfo& info) const;
+
     // The channels, sorted by byte offset so that per-channel information (and thus the channel index of a
     // 2D accessor) follows the natural memory order, independent of the lexically sorted map key. Returns the
     // channel names together with the pointers so both the plain fill and the slice creation can use it.
@@ -293,158 +361,14 @@ namespace ChimeraTK::detail {
       return result;
     }
 
-    size_t pitch{0}; ///< byte pitch between two samples of the same channel in the 2D register
-    std::map<std::string, Channel> channels;
-
-    // Register-level selectedBy for scalar/1D (non-2D, non-channels) registers: makes the whole register conditional
-    // on a selector. For 2D registers the per-channel `Channel::selectedBy` is used instead; having both set is a map
-    // authoring error.
-    std::optional<SelectedBy> selectedBy;
-
-    void fill(NumericAddressedRegisterInfo& info, const std::string& name, const RegisterPath& parentName,
-        bool addressSetByParent, const std::optional<SelectedBy>& inheritedSelectedBy,
-        const std::string& selectedBySource) const {
-      info.pathName = parentName / name;
-      info.pathName.setAltSeparator(".");
-
-      // An empty numeric array and an empty name declare no interrupt: the schema forbids both, but the parser does not
-      // validate against it, so they are rejected here instead of creating an id-less interrupt register.
-      if(triggeredByInterrupt.has_value()) {
-        if(const auto* numericId = std::get_if<std::vector<size_t>>(&*triggeredByInterrupt)) {
-          if(numericId->empty()) {
-            throw ChimeraTK::logic_error(
-                "Register " + info.pathName + ": 'triggeredByInterrupt' must not be an empty array.");
-          }
-        }
-        if(const auto* target = std::get_if<std::string>(&*triggeredByInterrupt)) {
-          if(target->empty()) {
-            throw ChimeraTK::logic_error(
-                "Register " + info.pathName + ": 'triggeredByInterrupt' must not be an empty register name.");
-          }
-        }
-      }
-
-      if(!triggeredByInterrupt.has_value()) {
-        if(access != Access::accessNotSet) {
-          info.registerAccess = NumericAddressedRegisterInfo::Access(access);
-        }
-        else if(!addressSetByParent) {
-          info.registerAccess = NumericAddressedRegisterInfo::Access::READ_WRITE;
-        }
-      }
-      else {
-        if(access != Access::accessNotSet) {
-          throw ChimeraTK::logic_error(
-              "Register " + info.pathName + ": 'access' and 'triggeredByInterrupt' are mutually exclusive.");
-        }
-        // The numeric id array, or the register name reference as written, which is resolved after the parse pass.
-        info.interruptId = *triggeredByInterrupt;
-        info.registerAccess = NumericAddressedRegisterInfo::Access::INTERRUPT;
-      }
-
-      if(representation.type != RepresentationType::VOID) {
-        if(address.type != AddressType::addressTypeNotSet) {
-          address.fill(info);
-          if(channels.empty()) {
-            auto bPerElem = (bytesPerElement != 0 ? bytesPerElement : 4); // create default if not set
-            info.elementPitchBits = bPerElem * 8;
-            info.nElements = numberOfElements;
-            representation.fill(info, 0, bPerElem);
-            applyRegisterSelectedBy(info, inheritedSelectedBy);
-          }
-          else {
-            info.elementPitchBits = pitch * 8;
-            info.nElements = numberOfElements;
-            // Iterate the channels sorted by byte offset (see channelsInOffsetOrder) so the per-channel information
-            // (and hence the channel index of the 2D accessor) stays in the natural memory order.
-            for(const auto& [channelName, channel] : channelsInOffsetOrder()) {
-              (void)channelName; // the channel name is the map key; the channel data carries its own offset
-              channel->fill(info, inheritedSelectedBy);
-            }
-          }
-        }
-        else if(addressSetByParent) {
-          if(channels.empty()) {
-            if(representation.type == RepresentationType::representationNotSet) {
-              throw ChimeraTK::logic_error("Representation not set for register " + parentName / name +
-                  " which inherited the address from parent!");
-            }
-            // If bytesPerElement has not been set in the json file, take it from parent info
-            representation.fill(info, 0, (bytesPerElement != 0 ? bytesPerElement : info.elementPitchBits / 8));
-            applyRegisterSelectedBy(info, inheritedSelectedBy);
-          }
-          else {
-            throw ChimeraTK::logic_error("Address must be set for entries with channels: register " + info.pathName);
-          }
-        }
-        else {
-          throw ChimeraTK::logic_error("Address not set but representation given in register " + parentName / name);
-        }
-      }
-      else {
-        // VOID registers have no address — they are pure interrupt sources
-        if(address.type != AddressType::addressTypeNotSet) {
-          throw ChimeraTK::logic_error("Address is set for void-typed register " + info.pathName);
-        }
-        if(!triggeredByInterrupt.has_value()) {
-          throw ChimeraTK::logic_error(
-              "Void-typed register " + parentName / name + " needs 'triggeredByInterrupt' entry.");
-        }
-        info.nElements = 0;
-        info.dataDescriptor = DataDescriptor{DataDescriptor::FundamentalType::nodata};
-        info.interruptId = *triggeredByInterrupt;
-        info.registerAccess = NumericAddressedRegisterInfo::Access::INTERRUPT;
-        info.channels.clear();
-        info.channels.emplace_back(0, NumericAddressedRegisterInfo::Type::VOID, 0, 0, false);
-      }
-
-      if(doubleBuffering) {
-        info.doubleBuffer.emplace();
-        doubleBuffering->fill(info);
-      }
-      else {
-        info.doubleBuffer.reset();
-      }
-
-      info.description = description;
-      info.engineeringUnit = engineeringUnit;
-
-      // 'selectedBy' describes when data is valid to read, so it may only be applied to read-only registers.
-      // A writable register (READ_WRITE or WRITE_ONLY) carrying a 'selectedBy' (own, per-channel or inherited)
-      // is rejected here; the error points to the entry declaring the 'selectedBy' (the parent for inherited ones).
-      if((info.registerAccess != NumericAddressedRegisterInfo::Access::READ_ONLY) &&
-          (info.registerAccess != NumericAddressedRegisterInfo::Access::INTERRUPT)) {
-        for(const auto& channel : info.channels) {
-          if(channel.selectedBy) {
-            throw ChimeraTK::logic_error("Register " + info.pathName +
-                ": 'selectedBy' may only be used on read-only registers (Access::READ_ONLY or Access::INTERRUPT). "
-                "The offending 'selectedBy' is declared at '" +
-                selectedBySource + "'.");
-          }
-        }
-      }
-    }
-
-    // Apply a register-level 'selectedBy' (scalar/1D registers) to the register's single channel. Must only be called
-    // after 'representation.fill' created exactly one channel. A local 'selectedBy' overrides an inherited one.
-    void applyRegisterSelectedBy(
-        NumericAddressedRegisterInfo& info, const std::optional<SelectedBy>& inheritedSelectedBy) const {
-      if(selectedBy || inheritedSelectedBy) {
-        const auto& selected = selectedBy ? *selectedBy : *inheritedSelectedBy;
-        RegisterPath selReg(selected.regPath);
-        selReg.setAltSeparator(".");
-        info.channels.back().selectedBy.emplace(selReg, selected.value);
-      }
-    }
-
     // Build the ChannelInfo of a channel or bit-field child slice from its 'representation'. The raw type always
     // spans the whole sample word (wordBits), so the slice reads the element with its full word width in the
     // underlying transport and extracts the range via the bit offset/width. Shared by the parent channel slice and
     // the bit-field child slice creation.
     static NumericAddressedRegisterInfo::ChannelInfo makeChannelInfo(const Representation& rep, size_t wordBits,
         const std::optional<NumericAddressedRegisterInfo::SelectedBy>& selectedBy) {
-      return {rep.bitShift, NumericAddressedRegisterInfo::Type(rep.type), rep.width, rep.fractionalBits,
-          rep.type != RepresentationType::IEEE754 ? rep.isSigned : true, DataType("int" + std::to_string(wordBits)),
+      return {rep.bitShift, rep.type, rep.width, rep.fractionalBits,
+          rep.type != CatalogueType::IEEE754 ? rep.isSigned : true, DataType("int" + std::to_string(wordBits)),
           selectedBy};
     }
 
@@ -461,154 +385,345 @@ namespace ChimeraTK::detail {
       NumericAddressedRegisterInfo sliceBuf0 = slice;
       sliceBuf0.pathName = slicePath + "/BUF0";
       sliceBuf0.doubleBuffer.reset();
-      sliceBuf0.registerAccess = NumericAddressedRegisterInfo::Access::READ_ONLY;
+      sliceBuf0.registerAccess = CatalogueAccess::READ_ONLY;
       sliceBuf0.computeDataDescriptor();
       catalogue.addRegister(sliceBuf0);
       NumericAddressedRegisterInfo sliceBuf1 = slice;
       sliceBuf1.pathName = slicePath + "/BUF1";
       sliceBuf1.doubleBuffer.reset();
       sliceBuf1.address = slice.doubleBuffer->address;
-      sliceBuf1.registerAccess = NumericAddressedRegisterInfo::Access::READ_ONLY;
+      sliceBuf1.registerAccess = CatalogueAccess::READ_ONLY;
       sliceBuf1.computeDataDescriptor();
       catalogue.addRegister(sliceBuf1);
     }
 
-    std::map<std::string, JsonAddressSpaceEntry> children;
+    void addInfos(
+        NumericAddressedRegisterCatalogue& catalogue, const std::string& name, const RegisterPath& parentName);
 
-    void addInfos(NumericAddressedRegisterCatalogue& catalogue, const std::string& name, const RegisterPath& parentName,
-        bool addressSetByParent, const std::optional<SelectedBy>& inheritedSelectedBy = std::nullopt,
-        const std::string& inheritedSelectedBySource = "") const {
-      if(name.empty()) {
-        throw ChimeraTK::logic_error("Entry in module " + parentName + " has no name.");
+    void createChannelSlices(
+        NumericAddressedRegisterCatalogue& catalogue, const NumericAddressedRegisterInfo& parentInfo) const;
+
+   private:
+    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(JsonAddressSpaceEntry, engineeringUnit, description, access,
+        triggeredByInterrupt, numberOfElements, bytesPerElement, pitch, address, representation, children, channels,
+        doubleBuffering, selectedBy);
+
+    std::string engineeringUnit;           // NOLINT(readability-identifier-naming)
+    std::string description;               // NOLINT(readability-identifier-naming)
+    std::optional<CatalogueAccess> access; // NOLINT(readability-identifier-naming)
+    // Whether the entry declares an interrupt: a numeric id array or a register name. A present field holds one of
+    // the two non-empty forms, which validate() enforces.
+    std::optional<NumericAddressedRegisterInfo::InterruptId>
+        triggeredByInterrupt;                              // NOLINT(readability-identifier-naming)
+    std::optional<size_t> numberOfElements;                // NOLINT(readability-identifier-naming)
+    std::optional<size_t> bytesPerElement;                 // NOLINT(readability-identifier-naming)
+    size_t pitch{0};                                       // NOLINT(readability-identifier-naming)
+    std::optional<Address> address;                        // NOLINT(readability-identifier-naming)
+    std::optional<Representation> representation;          // NOLINT(readability-identifier-naming)
+    std::map<std::string, JsonAddressSpaceEntry> children; // NOLINT(readability-identifier-naming)
+    std::map<std::string, Channel> channels;               // NOLINT(readability-identifier-naming)
+    std::optional<DoubleBufferingInfo> doubleBuffering;    // NOLINT(readability-identifier-naming)
+
+    // Register-level selectedBy for scalar/1D (non-2D, non-channels) registers: makes the whole register conditional
+    // on a selector. For 2D registers the per-channel `Channel::selectedBy` is used instead; having both set is a map
+    // authoring error.
+    std::optional<SelectedBy> selectedBy; // NOLINT(readability-identifier-naming)
+
+    /// The direct parent entry, nullptr at the top level. The descent in addInfos() links every child, so a getter
+    /// always finds a complete chain up to the top level.
+    const JsonAddressSpaceEntry* _parent{nullptr};
+    /// The fully qualified path of the entry.
+    RegisterPath _fullPath;
+  };
+
+  size_t JsonAddressSpaceEntry::barFor(const Address& address) {
+    return ChimeraTK::detail::barFor(address.type.value_or(AddressType::IO), address.channel.value_or(0));
+  }
+
+  std::optional<JsonAddressSpaceEntry::Address> JsonAddressSpaceEntry::getAddress() const {
+    if(isVoid()) {
+      return std::nullopt;
+    }
+    if(!address) {
+      return _parent == nullptr ? std::nullopt : _parent->getAddress();
+    }
+    Address resolved{};
+    resolved.offset = address->offset;
+    if(address->type) {
+      // A channel means something different per type, so an own type drops an inherited channel.
+      resolved.type = address->type;
+      resolved.channel = address->channel.value_or(0);
+      return resolved;
+    }
+    const auto inherited = _parent == nullptr ? std::nullopt : _parent->getAddress();
+    resolved.type = inherited ? inherited->type.value_or(AddressType::IO) : AddressType::IO;
+    resolved.channel = inherited ? inherited->channel.value_or(0) : 0;
+    if(address->channel) {
+      resolved.channel = address->channel;
+    }
+    return resolved;
+  }
+
+  std::optional<NumericAddressedRegisterInfo::InterruptId> JsonAddressSpaceEntry::getTriggeredByInterrupt() const {
+    if(access) {
+      return std::nullopt;
+    }
+    if(triggeredByInterrupt) {
+      return triggeredByInterrupt;
+    }
+    return _parent == nullptr ? std::nullopt : _parent->getTriggeredByInterrupt();
+  }
+
+  CatalogueAccess JsonAddressSpaceEntry::getAccess() const {
+    if(access) {
+      return *access;
+    }
+    if(getTriggeredByInterrupt()) {
+      return CatalogueAccess::INTERRUPT;
+    }
+    return _parent == nullptr ? CatalogueAccess::READ_WRITE : _parent->getAccess();
+  }
+
+  size_t JsonAddressSpaceEntry::getNumberOfElements() const {
+    if(isVoid()) {
+      return 0;
+    }
+    if(numberOfElements) {
+      return *numberOfElements;
+    }
+    return inheritsGeometry() ? _parent->getNumberOfElements() : 1;
+  }
+
+  size_t JsonAddressSpaceEntry::getElementBytes() const {
+    if(isVoid()) {
+      return 0;
+    }
+    if(bytesPerElement && *bytesPerElement != 0) {
+      return *bytesPerElement;
+    }
+    return inheritsGeometry() ? _parent->getElementBytes() : 4;
+  }
+
+  size_t JsonAddressSpaceEntry::getElementPitchBits() const {
+    if(!channels.empty()) {
+      return pitch * 8;
+    }
+    return getElementBytes() * 8;
+  }
+
+  std::optional<JsonAddressSpaceEntry::SelectedBy> JsonAddressSpaceEntry::getSelectedBy() const {
+    if(selectedBy) {
+      return selectedBy;
+    }
+    return _parent == nullptr ? std::nullopt : _parent->getSelectedBy();
+  }
+
+  void JsonAddressSpaceEntry::rejectEmptyTriggeredByInterrupt(const std::string& path) const {
+    if(const auto* numericId = std::get_if<std::vector<size_t>>(&*triggeredByInterrupt); numericId != nullptr) {
+      if(numericId->empty()) {
+        throw ChimeraTK::logic_error("Register " + path + ": 'triggeredByInterrupt' must not be an empty array.");
       }
-      // The effective selector for this subtree: a local 'selectedBy' overrides an inherited one.
-      const auto& effectiveSelectedBy = selectedBy ? selectedBy : inheritedSelectedBy;
-      // The entry declaring the effective selector: a local 'selectedBy' is declared at this entry's path, otherwise
-      // it is inherited from the entry that declared it further up (used for error messages pointing to the parent).
-      RegisterPath thisPath = parentName / name;
-      thisPath.setAltSeparator(".");
-      const std::string effectiveSelectedBySource = selectedBy ? std::string(thisPath) : inheritedSelectedBySource;
-      if(address.type != AddressType::addressTypeNotSet) {
-        // New address entry. Don't use parent information
-        NumericAddressedRegisterInfo my;
-        my.channels.clear(); // default constructor already creates a channel with default settings...
-        fill(my, name, parentName, addressSetByParent, effectiveSelectedBy, effectiveSelectedBySource);
-        my.computeDataDescriptor();
-        catalogue.addRegister(my);
-        if(!channels.empty()) {
-          // create one register entry per named channel of the 2D register: a read-only 1D slice of the
-          // 2D register. The channel's byte offset is folded into the address (so bitOffset == 0), and the full
-          // element pitch is kept as the stride between samples. Iterate sorted by byte offset (see
-          // channelsInOffsetOrder) so the created slice registers follow the natural memory order.
-          for(const auto& [channelName, channel] : channelsInOffsetOrder()) {
-            RegisterPath slicePath = my.pathName / channelName;
-            slicePath.setAltSeparator(".");
-            // A channel slice whose path collides with an already existing register is a map authoring error.
-            if(catalogue.hasRegister(slicePath)) {
-              throw ChimeraTK::logic_error(
-                  "Channel slice '" + (slicePath) + "' collides with an already existing register.");
-            }
-            const auto& rep = channel->representation;
+    }
+    if(const auto* target = std::get_if<std::string>(&*triggeredByInterrupt); target != nullptr) {
+      if(target->empty()) {
+        throw ChimeraTK::logic_error(
+            "Register " + path + ": 'triggeredByInterrupt' must not be an empty register name.");
+      }
+    }
+  }
 
-            std::optional<NumericAddressedRegisterInfo::SelectedBy> channelSelectedBy = std::nullopt;
-            if(channel->selectedBy || effectiveSelectedBy) {
-              const auto& sb = channel->selectedBy ? *channel->selectedBy : *effectiveSelectedBy;
-              auto selReg = RegisterPath(sb.regPath);
-              selReg.setAltSeparator(".");
-              channelSelectedBy.emplace(selReg, sb.value);
-            }
+  /**
+   * Reject every invalid per-entry case in one place. addInfos() calls it after recording the links and the path and
+   * before it fills the entry, so no getter and no fill guards an invalid value.
+   */
+  void JsonAddressSpaceEntry::validate() const {
+    const std::string path = getPath();
+    if(isVoid() && address) {
+      throw ChimeraTK::logic_error("Address is set for void-typed register " + path);
+    }
+    // An own address must give its offset, otherwise the resolved address has none and fill() would read an empty
+    // optional. A present address with all fields omitted is rejected as well, before the other checks.
+    if(address && !address->offset) {
+      throw ChimeraTK::logic_error("Address without offset: " + path);
+    }
+    if(triggeredByInterrupt) {
+      rejectEmptyTriggeredByInterrupt(path);
+    }
+    if(access && triggeredByInterrupt) {
+      throw ChimeraTK::logic_error(
+          "Register " + path + ": 'access' and 'triggeredByInterrupt' are mutually exclusive.");
+    }
+    if(isRegister() && !isVoid() && !getAddress()) {
+      throw ChimeraTK::logic_error("Address not set but representation given in register " + path);
+    }
+    if(!channels.empty() && !address) {
+      throw ChimeraTK::logic_error("Address must be set for entries with channels: register " + path);
+    }
+    // A selector describes when data is valid to read, so it may only gate a read-only register. A module is not
+    // checked, so a selector it declares is not rejected on it.
+    const CatalogueAccess resolvedAccess = getAccess();
+    if(isRegister() && resolvedAccess != CatalogueAccess::READ_ONLY && resolvedAccess != CatalogueAccess::INTERRUPT) {
+      const bool gated = Channel{}.resolvedSelectedBy(getSelectedBy()).has_value();
+      const bool gatedChannel = std::ranges::any_of(channels, [this](const auto& namedChannel) {
+        return namedChannel.second.resolvedSelectedBy(getSelectedBy()).has_value();
+      });
+      if(gated || gatedChannel) {
+        throw ChimeraTK::logic_error("Register " + path +
+            ": 'selectedBy' may only be used on read-only registers (Access::READ_ONLY or Access::INTERRUPT).");
+      }
+    }
+  }
 
-            auto wordBits = channel->bytesPerElement * 8;
-            // A channel slice of a non-interrupt 2D register is read-only: writing to a single channel of a 2D
-            // register would require a read-modify-write cycle across the channels, which is deliberately not
-            // supported. A slice of an interrupt-driven 2D register additionally advertises wait_for_new_data,
-            // since the whole 2D register (including all its channel slices) updates with the same interrupt.
-            auto sliceAccessType = (my.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT) ?
-                NumericAddressedRegisterInfo::Access::INTERRUPT :
-                NumericAddressedRegisterInfo::Access::READ_ONLY;
-            NumericAddressedRegisterInfo slice(slicePath, my.bar, my.address + channel->offset, my.nElements,
-                my.elementPitchBits, {makeChannelInfo(rep, wordBits, channelSelectedBy)}, sliceAccessType,
-                my.interruptId, my.doubleBuffer);
-            // The slice's double-buffer configuration inherits the parent's, but its secondary buffer address
-            // is the parent's shifted by the channel byte offset, matching the slice's own data address and the
-            // slice's BUF1 buffer-view register created below.
-            if(slice.doubleBuffer.has_value()) {
-              slice.doubleBuffer->address += channel->offset;
-            }
-            slice.isBitRange = (rep.bitShift != 0);
-            slice.computeDataDescriptor();
-            slice.engineeringUnit = channel->engineeringUnit;
-            slice.description = channel->description;
-            addSliceWithBufferViews(catalogue, slice, slicePath);
-            // Create one read-only bit-range slice per bit-field child of the channel, at <channel>/<child>.
-            // The child slice behaves exactly like the parent channel slice (same address, stride, interrupt and
-            // double-buffer inheritance, including the BUF0/BUF1 buffer views), but extracts the child's bit range
-            // from every sample word. The word context is the channel's byte offset and bytesPerElement.
-            for(const auto& [childName, child] : channel->children) {
-              const auto& crep = child.representation;
-              // A child that is not a proper bit range of the channel word is unsupported and is ignored, so newer
-              // map files that use a not yet supported child feature still parse for the supported parts.
-              if((crep.bitShift == 0 && crep.width == wordBits) || (crep.bitShift + crep.width > wordBits)) {
-                continue;
-              }
-              RegisterPath childPath = slicePath / childName;
-              childPath.setAltSeparator(".");
-              // A child slice whose path collides with an already existing register is a map authoring error.
-              if(catalogue.hasRegister(childPath)) {
-                throw ChimeraTK::logic_error(
-                    "Child slice '" + (childPath) + "' collides with an already existing register.");
-              }
-              NumericAddressedRegisterInfo childSlice = slice;
-              childSlice.pathName = childPath;
-              childSlice.channels = {makeChannelInfo(crep, wordBits, channelSelectedBy)};
-              childSlice.isBitRange = true;
-              childSlice.engineeringUnit = child.engineeringUnit;
-              childSlice.description = child.description;
-              childSlice.computeDataDescriptor();
-              addSliceWithBufferViews(catalogue, childSlice, childPath);
-            }
-          }
+  /**
+   * Write the entry into the register info, taking every inherited value from its getters. validate() has run
+   * first, so the values are complete.
+   */
+  void JsonAddressSpaceEntry::fill(NumericAddressedRegisterInfo& info) const {
+    info.pathName = getPath();
+
+    info.registerAccess = getAccess();
+    if(const auto interruptId = getTriggeredByInterrupt()) {
+      info.interruptId = interruptId;
+    }
+
+    info.channels.clear(); // the default constructor already creates a channel with default settings...
+    if(!isVoid()) {
+      // validate() rejected a register without a resolved address, so the optional holds a value here.
+      const Address resolvedAddress = getAddress().value();
+      info.address = resolvedAddress.offset->v;
+      info.bar = barFor(resolvedAddress);
+      info.elementPitchBits = getElementPitchBits();
+      info.nElements = getNumberOfElements();
+      if(channels.empty()) {
+        const Representation ownRepresentation = representation.value_or(Representation{});
+        ownRepresentation.fill(info, 0, getElementBytes());
+        info.channels.back().selectedBy = Channel{}.resolvedSelectedBy(getSelectedBy());
+      }
+      else {
+        // Iterate the channels sorted by byte offset (see channelsInOffsetOrder) so the per-channel information
+        // (and hence the channel index of the 2D accessor) stays in the natural memory order.
+        for(const auto& [channelName, channel] : channelsInOffsetOrder()) {
+          (void)channelName; // the channel name is the map key; the channel data carries its own offset
+          channel->fill(info, getSelectedBy());
         }
-        if(doubleBuffering.has_value()) {
-          // Create the .buf0 register as a copy of the main one
-          NumericAddressedRegisterInfo buf0Register = my;
-          buf0Register.pathName = my.pathName + "/BUF0";
-          buf0Register.doubleBuffer.reset(); // it's a simple view of the buffer
-          buf0Register.registerAccess = NumericAddressedRegisterInfo::Access::READ_ONLY;
-          buf0Register.computeDataDescriptor();
-          catalogue.addRegister(buf0Register);
-          NumericAddressedRegisterInfo buf1Register = my;
-          buf1Register.pathName = my.pathName + "/BUF1";
-          buf1Register.doubleBuffer.reset(); // it's a simple view of the buffer
-          buf1Register.address = doubleBuffering->secondaryBufferAddress.offset.v;
-          buf1Register.registerAccess = NumericAddressedRegisterInfo::Access::READ_ONLY;
-          buf1Register.computeDataDescriptor();
-          catalogue.addRegister(buf1Register);
-        }
       }
-      else if(representation.type != RepresentationType::representationNotSet) {
-        // take over parent address (except void interrupt registers which don't have an address)
-        auto my = catalogue.getBackendRegister(parentName);
-        my.channels.clear(); // will be refilled from representation
-        fill(my, name, parentName, addressSetByParent, effectiveSelectedBy,
-            effectiveSelectedBySource); // only updates the name and the representation
-        my.computeDataDescriptor();
-        catalogue.addRegister(my);
-      }
+    }
+    else {
+      info.channels.emplace_back(0, CatalogueType::VOID, 0, 0, false);
+      info.elementPitchBits = 0;
+      info.nElements = 0;
+      info.dataDescriptor = DataDescriptor{DataDescriptor::FundamentalType::nodata};
+    }
 
-      for(const auto& [childName, child] : children) {
-        child.addInfos(catalogue, childName, parentName / name,
-            addressSetByParent || (address.type != AddressType::addressTypeNotSet), effectiveSelectedBy,
-            effectiveSelectedBySource);
+    if(doubleBuffering) {
+      info.doubleBuffer.emplace();
+      doubleBuffering->fill(info);
+    }
+    else {
+      info.doubleBuffer.reset();
+    }
+
+    info.description = description;
+    info.engineeringUnit = engineeringUnit;
+  }
+
+  /**
+   * Record the entry's path and the link to its parent, validate it, create its register and recurse into its
+   * children. It is non-const only for the two recordings; the getters consult the links afterwards.
+   */
+  void JsonAddressSpaceEntry::addInfos(
+      NumericAddressedRegisterCatalogue& catalogue, const std::string& name, const RegisterPath& parentName) {
+    if(name.empty()) {
+      throw ChimeraTK::logic_error("Entry in module " + parentName + " has no name.");
+    }
+    _fullPath = parentName / name;
+    _fullPath.setAltSeparator(".");
+
+    validate();
+
+    if(isRegister()) {
+      NumericAddressedRegisterInfo my;
+      fill(my);
+      my.computeDataDescriptor();
+      addSliceWithBufferViews(catalogue, my, my.pathName);
+      if(!channels.empty()) {
+        createChannelSlices(catalogue, my);
       }
     }
 
-    NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(JsonAddressSpaceEntry, engineeringUnit, description, access,
-        triggeredByInterrupt, numberOfElements, bytesPerElement, pitch, address, representation, children, channels,
-        doubleBuffering, selectedBy)
-  };
+    for(auto& [childName, child] : children) {
+      assert((child._parent == nullptr) && "an entry linked twice");
+      child._parent = this;
+      child.addInfos(catalogue, childName, _fullPath);
+    }
+  }
 
-  /********************************************************************************************************************/
+  /// Create one slice per channel of a 2D register, and one per bit field of a channel.
+  void JsonAddressSpaceEntry::createChannelSlices(
+      NumericAddressedRegisterCatalogue& catalogue, const NumericAddressedRegisterInfo& parentInfo) const {
+    // create one register entry per named channel of the 2D register: a read-only 1D slice of the
+    // 2D register. The channel's byte offset is folded into the address (so bitOffset == 0), and the full
+    // element pitch is kept as the stride between samples. Iterate sorted by byte offset (see
+    // channelsInOffsetOrder) so the created slice registers follow the natural memory order.
+    for(const auto& [channelName, channel] : channelsInOffsetOrder()) {
+      RegisterPath slicePath = parentInfo.pathName / channelName;
+      slicePath.setAltSeparator(".");
+      // A channel slice whose path collides with an already existing register is a map authoring error.
+      if(catalogue.hasRegister(slicePath)) {
+        throw ChimeraTK::logic_error("Channel slice '" + slicePath + "' collides with an already existing register.");
+      }
+      const auto& rep = channel->representation;
+      auto channelSelectedBy = channel->resolvedSelectedBy(getSelectedBy());
+
+      auto wordBits = channel->bytesPerElement * 8;
+      // A channel slice of a non-interrupt 2D register is read-only: writing to a single channel of a 2D
+      // register would require a read-modify-write cycle across the channels, which is deliberately not
+      // supported. A slice of an interrupt-driven 2D register additionally advertises wait_for_new_data,
+      // since the whole 2D register (including all its channel slices) updates with the same interrupt.
+      auto sliceAccessType = (parentInfo.registerAccess == CatalogueAccess::INTERRUPT) ? CatalogueAccess::INTERRUPT :
+                                                                                         CatalogueAccess::READ_ONLY;
+      NumericAddressedRegisterInfo slice(slicePath, parentInfo.bar, parentInfo.address + channel->offset,
+          parentInfo.nElements, parentInfo.elementPitchBits, {makeChannelInfo(rep, wordBits, channelSelectedBy)},
+          sliceAccessType, parentInfo.interruptId, parentInfo.doubleBuffer);
+      // The slice's double-buffer configuration inherits the parent's, but its secondary buffer address
+      // is the parent's shifted by the channel byte offset, matching the slice's own data address and the
+      // slice's BUF1 buffer-view register created below.
+      if(slice.doubleBuffer.has_value()) {
+        slice.doubleBuffer->address += channel->offset;
+      }
+      slice.isBitRange = (rep.bitShift != 0);
+      slice.computeDataDescriptor();
+      slice.engineeringUnit = channel->engineeringUnit;
+      slice.description = channel->description;
+      addSliceWithBufferViews(catalogue, slice, slicePath);
+      // Create one read-only bit-range slice per bit-field child of the channel, at <channel>/<child>.
+      // The child slice behaves exactly like the parent channel slice (same address, stride, interrupt and
+      // double-buffer inheritance, including the BUF0/BUF1 buffer views), but extracts the child's bit range
+      // from every sample word. The word context is the channel's byte offset and bytesPerElement.
+      for(const auto& [childName, child] : channel->children) {
+        const auto& crep = child.representation;
+        // A child that is not a proper bit range of the channel word is unsupported and is ignored, so newer
+        // map files that use a not yet supported child feature still parse for the supported parts.
+        if((crep.bitShift == 0 && crep.width == wordBits) || (crep.bitShift + crep.width > wordBits)) {
+          continue;
+        }
+        RegisterPath childPath = slicePath / childName;
+        childPath.setAltSeparator(".");
+        // A child slice whose path collides with an already existing register is a map authoring error.
+        if(catalogue.hasRegister(childPath)) {
+          throw ChimeraTK::logic_error("Child slice '" + childPath + "' collides with an already existing register.");
+        }
+        NumericAddressedRegisterInfo childSlice = slice;
+        childSlice.pathName = childPath;
+        childSlice.channels = {makeChannelInfo(crep, wordBits, channelSelectedBy)};
+        childSlice.isBitRange = true;
+        childSlice.engineeringUnit = child.engineeringUnit;
+        childSlice.description = child.description;
+        childSlice.computeDataDescriptor();
+        addSliceWithBufferViews(catalogue, childSlice, childPath);
+      }
+    }
+  }
 
   struct InterruptHandlerEntry {
     // The whole interrupt handler entry except its 'subhandler' member, kept verbatim as backend-specific metadata.
@@ -757,8 +872,8 @@ namespace ChimeraTK::detail {
 
       // Parse the "addressSpace" entries recursively
       std::map<std::string, JsonAddressSpaceEntry> addressSpace = data.at("addressSpace");
-      for(const auto& [addressSpaceName, entry] : addressSpace) {
-        entry.addInfos(catalogue, addressSpaceName, "/", /*addressSetByParent=*/false);
+      for(auto& [addressSpaceName, entry] : addressSpace) {
+        entry.addInfos(catalogue, addressSpaceName, "/");
       }
 
       // Scan the catalogue for bit ranges.
