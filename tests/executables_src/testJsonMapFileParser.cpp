@@ -1985,4 +1985,521 @@ BOOST_AUTO_TEST_CASE(TestInterruptReferenceEmptyStringDataRegister) {
 
 /**********************************************************************************************************************/
 
+// The parser cases of the address inheritance rules. Each case loads simpleJsonFile.jmap, adds the entries
+// it needs under BSP, and passes the result to the one helper that writes the temporary file and parses it.
+
+/**********************************************************************************************************************/
+
+// An own address keeps its offset and takes type and channel from the parent entry. The first child omits
+// both and resolves DMA channel 5, the second keeps the inherited DMA and takes its own channel 2, the third gives
+// type IO and drops the inherited channel. The first child gives no own access, so it takes the interrupt id of the
+// parent, which makes its access INTERRUPT.
+BOOST_AUTO_TEST_CASE(TestAddressInheritanceOwnAddress) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"triggeredByInterrupt", {4}}, {"address", {{"type", "DMA"}, {"channel", 5}, {"offset", 16}}},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["INHERIT_BOTH"] = {
+      {"address", {{"offset", 20}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["OWN_CHANNEL"] = {
+      {"address", {{"channel", 2}, {"offset", 24}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["OWN_TYPE"] = {
+      {"address", {{"type", "IO"}, {"offset", 28}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+
+  std::string tmpFile = "addressInheritanceOwnAddress_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto parent = regs.getBackendRegister("/BSP/PARENT");
+  // A DMA address stores at its channel plus 13 in the bar.
+  BOOST_TEST(parent.bar == 5 + 13);
+  BOOST_TEST(parent.address == 16);
+
+  auto inheritBoth = regs.getBackendRegister("/BSP/PARENT/INHERIT_BOTH");
+  BOOST_TEST(inheritBoth.bar == 5 + 13);
+  BOOST_TEST(inheritBoth.address == 20);
+  BOOST_TEST((inheritBoth.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+
+  auto ownChannel = regs.getBackendRegister("/BSP/PARENT/OWN_CHANNEL");
+  BOOST_TEST(ownChannel.bar == 2 + 13);
+  BOOST_TEST(ownChannel.address == 24);
+
+  auto ownType = regs.getBackendRegister("/BSP/PARENT/OWN_TYPE");
+  BOOST_TEST(ownType.bar == 0);
+  BOOST_TEST(ownType.address == 28);
+}
+
+/**********************************************************************************************************************/
+
+// An own address must give its offset, also below a parent that has one. A present address whose fields are all
+// omitted is rejected as well, instead of resolving the parent's address.
+BOOST_AUTO_TEST_CASE(TestAddressWithoutOffsetRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 5}, {"offset", 16}}},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+
+  nlohmann::json missingOffset = map;
+  missingOffset["addressSpace"]["BSP"]["children"]["PARENT"]["children"]["NO_OFFSET"] = {
+      {"address", {{"channel", 2}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  std::string missingOffsetFile = "addressWithoutOffset_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(missingOffsetFile, missingOffset), ChimeraTK::logic_error);
+  std::remove(missingOffsetFile.c_str());
+
+  nlohmann::json emptyAddress = map;
+  emptyAddress["addressSpace"]["BSP"]["children"]["PARENT"]["children"]["EMPTY_ADDRESS"] = {
+      {"address", nlohmann::json::object()}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  std::string emptyAddressFile = "addressEmpty_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(emptyAddressFile, emptyAddress), ChimeraTK::logic_error);
+  std::remove(emptyAddressFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// A channels entry must give its own address, below a parent with an address and at the top level alike.
+BOOST_AUTO_TEST_CASE(TestChannelsEntryWithoutOwnAddressRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  nlohmann::json channels = {
+      {"CH0", {{"bytesPerElement", 2}, {"offset", 0}, {"representation", {{"type", "fixedPoint"}, {"width", 16}}}}}};
+
+  nlohmann::json nested = map;
+  nested["addressSpace"]["BSP"]["children"]["PARENT"] = {{"access", "RO"},
+      {"address", {{"type", "DMA"}, {"channel", 5}, {"offset", 16}}},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  nested["addressSpace"]["BSP"]["children"]["PARENT"]["children"]["NO_ADDRESS"] = {
+      {"access", "RO"}, {"numberOfElements", 4}, {"pitch", 4}, {"channels", channels}};
+  std::string nestedFile = "channelsWithoutAddressNested_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(nestedFile, nested), ChimeraTK::logic_error);
+  std::remove(nestedFile.c_str());
+
+  nlohmann::json topLevel = map;
+  topLevel["addressSpace"]["CHAN_TOP"] = {
+      {"access", "RO"}, {"numberOfElements", 4}, {"pitch", 4}, {"channels", channels}};
+  std::string topLevelFile = "channelsWithoutAddressTop_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(topLevelFile, topLevel), ChimeraTK::logic_error);
+  std::remove(topLevelFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// A doubly buffered register without an own address, below an address-bearing entry, gets its BUF0 view on the
+// resolved address and its BUF1 view on the secondary buffer address, both on the resolved channel.
+BOOST_AUTO_TEST_CASE(TestDoubleBufferingWithInheritedAddress) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 4096}}},
+      {"children", nlohmann::json::object()}};
+  bsp["PARENT"]["children"]["ENA"] = {
+      {"access", "RW"}, {"address", {{"offset", 8192}}}, {"representation", {{"type", "fixedPoint"}, {"width", 1}}}};
+  bsp["PARENT"]["children"]["INACTIVE_BUF_ID"] = {
+      {"access", "RO"}, {"address", {{"offset", 8196}}}, {"representation", {{"type", "fixedPoint"}, {"width", 1}}}};
+  bsp["PARENT"]["children"]["BUFFERED"] = {{"numberOfElements", 4}, {"pitch", 4},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}},
+      {"doubleBuffering",
+          {{"secondaryBufferAddress", {{"channel", 3}, {"offset", 4608}}}, {"enableRegister", "BSP.PARENT.ENA"},
+              {"readBufferRegister", "BSP.PARENT.INACTIVE_BUF_ID"}, {"index", 0}}}};
+
+  std::string tmpFile = "doubleBufferingInheritedAddress_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto buffered = regs.getBackendRegister("/BSP/PARENT/BUFFERED");
+  // A DMA address stores at its channel plus 13 in the bar.
+  BOOST_TEST(buffered.bar == 3 + 13);
+  BOOST_TEST(buffered.address == 4096);
+  BOOST_TEST(buffered.nElements == 4);
+  BOOST_TEST((buffered.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+  BOOST_TEST(buffered.elementPitchBits == 4 * 8);
+  BOOST_REQUIRE(buffered.doubleBuffer.has_value());
+  BOOST_TEST(buffered.doubleBuffer->address == 4608);
+
+  auto buf0 = regs.getBackendRegister("/BSP/PARENT/BUFFERED/BUF0");
+  BOOST_TEST(buf0.bar == 3 + 13);
+  BOOST_TEST(buf0.address == 4096);
+  BOOST_TEST(buf0.nElements == 4);
+  BOOST_TEST((buf0.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+  auto buf1 = regs.getBackendRegister("/BSP/PARENT/BUFFERED/BUF1");
+  BOOST_TEST(buf1.bar == 3 + 13);
+  BOOST_TEST(buf1.address == 4608);
+  BOOST_TEST(buf1.nElements == 4);
+  BOOST_TEST((buf1.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+}
+
+/**********************************************************************************************************************/
+
+// A child without access inherits the parent's interrupt id together with its access, a child with an own access
+// inherits neither, and the id reaches a grandchild below an intermediate entry that gives only children.
+BOOST_AUTO_TEST_CASE(TestTriggeredByInterruptInheritance) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"triggeredByInterrupt", {8}}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 16}}},
+      {"numberOfElements", 4}, {"bytesPerElement", 4}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["INHERIT"] = {{"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["OWN_ACCESS"] = {
+      {"access", "RO"}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["MIDDLE"] = {
+      {"children", {{"BELOW", {{"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "triggeredByInterruptInheritance_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto inherit = regs.getBackendRegister("/BSP/PARENT/INHERIT");
+  BOOST_TEST((inherit.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((inherit.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{8})));
+  // A DMA address stores at its channel plus 13 in the bar.
+  BOOST_TEST(inherit.bar == 3 + 13);
+  BOOST_TEST(inherit.address == 16);
+
+  auto ownAccess = regs.getBackendRegister("/BSP/PARENT/OWN_ACCESS");
+  BOOST_TEST((ownAccess.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+  BOOST_TEST(!ownAccess.interruptId.has_value());
+  BOOST_TEST(ownAccess.bar == 3 + 13);
+  BOOST_TEST(ownAccess.address == 16);
+
+  BOOST_TEST(!regs.hasRegister("/BSP/PARENT/MIDDLE"));
+  auto below = regs.getBackendRegister("/BSP/PARENT/MIDDLE/BELOW");
+  BOOST_TEST((below.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((below.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{8})));
+  BOOST_TEST(below.bar == 3 + 13);
+  BOOST_TEST(below.address == 16);
+}
+
+/**********************************************************************************************************************/
+
+// A module that gives both an own access and an own triggeredByInterrupt is rejected, although it is never
+// filled and therefore never creates a register of its own.
+BOOST_AUTO_TEST_CASE(TestAccessAndTriggeredByInterruptRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  map["addressSpace"]["BSP"]["children"]["CONFLICTING_MODULE"] = {{"access", "RO"}, {"triggeredByInterrupt", {6}},
+      {"children",
+          {{"CHILD", {{"address", {{"offset", 32}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "accessAndTriggeredByInterrupt_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(tmpFile, map), ChimeraTK::logic_error);
+  std::remove(tmpFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// The rejection of a selector on a writable register covers an own selector, an inherited one and the selector of a
+// channel of a writable channels entry.
+BOOST_AUTO_TEST_CASE(TestSelectorOnWritableRegisterRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  nlohmann::json selector = {{"register", "MUX"}, {"value", 1}};
+
+  nlohmann::json ownSelector = map;
+  ownSelector["addressSpace"]["BSP"]["children"]["GATED"] = {{"access", "WO"}, {"selectedBy", selector},
+      {"address", {{"offset", 16}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  std::string ownSelectorFile = "selectorWritableOwn_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(ownSelectorFile, ownSelector), ChimeraTK::logic_error);
+  std::remove(ownSelectorFile.c_str());
+
+  nlohmann::json inheritedSelector = map;
+  inheritedSelector["addressSpace"]["BSP"]["children"]["MODULE"] = {{"access", "WO"}, {"selectedBy", selector},
+      {"children",
+          {{"GATED", {{"address", {{"offset", 16}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+  std::string inheritedSelectorFile = "selectorWritableInherited_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(inheritedSelectorFile, inheritedSelector), ChimeraTK::logic_error);
+  std::remove(inheritedSelectorFile.c_str());
+
+  nlohmann::json channelSelector = map;
+  channelSelector["addressSpace"]["BSP"]["children"]["TWO_D"] = {{"access", "RW"}, {"numberOfElements", 4},
+      {"address", {{"offset", 16}}}, {"pitch", 4},
+      {"channels",
+          {{"CH0",
+              {{"bytesPerElement", 2}, {"offset", 0}, {"selectedBy", selector},
+                  {"representation", {{"type", "fixedPoint"}, {"width", 16}}}}}}}};
+  std::string channelSelectorFile = "selectorWritableChannel_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(channelSelectorFile, channelSelector), ChimeraTK::logic_error);
+  std::remove(channelSelectorFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// An own bytesPerElement sets the pitch from its own size next to the inherited number of elements, an own
+// numberOfElements supersedes the inherited one, and a bytesPerElement of 0 counts as not given.
+BOOST_AUTO_TEST_CASE(TestGeometryInheritanceAndOwnSampleWidth) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"offset", 16}}}, {"numberOfElements", 2}, {"bytesPerElement", 8},
+      {"representation", {{"type", "fixedPoint"}}}};
+  // Every child omits the representation width, so the sample word type shows the element size it resolves.
+  bsp["PARENT"]["children"]["OWN_ELEMENT_SIZE"] = {
+      {"bytesPerElement", 2}, {"representation", {{"type", "fixedPoint"}}}};
+  bsp["PARENT"]["children"]["OWN_ELEMENT_COUNT"] = {
+      {"numberOfElements", 3}, {"representation", {{"type", "fixedPoint"}}}};
+  bsp["PARENT"]["children"]["ZERO_ELEMENT_SIZE"] = {
+      {"bytesPerElement", 0}, {"representation", {{"type", "fixedPoint"}}}};
+
+  std::string tmpFile = "geometryInheritance_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  // Helper: the sample word type of the single channel, which the parser derives from the register's element size.
+  auto channelRawType = [](const NumericAddressedRegisterInfo& reg) {
+    BOOST_REQUIRE(reg.channels.size() == 1);
+    return reg.channels[0].getRawType();
+  };
+
+  auto ownElementSize = regs.getBackendRegister("/BSP/PARENT/OWN_ELEMENT_SIZE");
+  BOOST_TEST(ownElementSize.nElements == 2);
+  BOOST_TEST(ownElementSize.elementPitchBits == 16);
+  BOOST_TEST(channelRawType(ownElementSize) == DataType("int16"));
+
+  auto ownElementCount = regs.getBackendRegister("/BSP/PARENT/OWN_ELEMENT_COUNT");
+  BOOST_TEST(ownElementCount.nElements == 3);
+  BOOST_TEST(ownElementCount.elementPitchBits == 64);
+  BOOST_TEST(channelRawType(ownElementCount) == DataType("int64"));
+
+  auto zeroElementSize = regs.getBackendRegister("/BSP/PARENT/ZERO_ELEMENT_SIZE");
+  BOOST_TEST(zeroElementSize.nElements == 2);
+  BOOST_TEST(zeroElementSize.elementPitchBits == 64);
+  BOOST_TEST(channelRawType(zeroElementSize) == DataType("int64"));
+}
+
+/**********************************************************************************************************************/
+
+// A register below a module that gives only children resolves the address of the entry above the module.
+BOOST_AUTO_TEST_CASE(TestRegisterBelowModuleInheritsAddress) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 16}}},
+      {"numberOfElements", 4}, {"bytesPerElement", 4}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["MODULE"] = {
+      {"children", {{"REGISTER", {{"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "registerBelowModule_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  BOOST_TEST(!regs.hasRegister("/BSP/PARENT/MODULE"));
+  auto reg = regs.getBackendRegister("/BSP/PARENT/MODULE/REGISTER");
+  // A DMA address stores at its channel plus 13 in the bar.
+  BOOST_TEST(reg.bar == 3 + 13);
+  BOOST_TEST(reg.address == 16);
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed entry carries no address and no geometry, and it stops the address search for its descendants.
+BOOST_AUTO_TEST_CASE(TestVoidEntryCarriesNoAddress) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 16}}},
+      {"numberOfElements", 4}, {"bytesPerElement", 4}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["VOID"] = {{"triggeredByInterrupt", {5}}, {"representation", {{"type", "void"}}}};
+  bsp["PARENT"]["children"]["VOID"]["children"]["MODULE"] = {{"children",
+      {{"OWN", {{"address", {{"offset", 256}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "voidEntryCarriesNoAddress_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto voidEntry = regs.getBackendRegister("/BSP/PARENT/VOID");
+  BOOST_TEST(voidEntry.address == 0);
+  BOOST_TEST(voidEntry.nElements == 0);
+  BOOST_TEST(voidEntry.bar == 0);
+  BOOST_TEST(voidEntry.elementPitchBits == 0);
+
+  // The void entry stops the address search, so the module below it stays a module and the register below the module
+  // resolves an address of its own on the IO channel 0, not the parent's DMA channel.
+  BOOST_TEST(!regs.hasRegister("/BSP/PARENT/VOID/MODULE"));
+  auto own = regs.getBackendRegister("/BSP/PARENT/VOID/MODULE/OWN");
+  BOOST_TEST(own.address == 256);
+  BOOST_TEST(own.bar == 0);
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed entry passes no address on, so a child that gives a representation but no own address is rejected.
+BOOST_AUTO_TEST_CASE(TestVoidEntryChildWithoutAddressRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 16}}},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["VOID"] = {{"triggeredByInterrupt", {5}}, {"representation", {{"type", "void"}}}};
+  bsp["PARENT"]["children"]["VOID"]["children"]["CHILD"] = {
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+
+  std::string tmpFile = "voidEntryChildWithoutAddress_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(tmpFile, map), ChimeraTK::logic_error);
+  std::remove(tmpFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed entry gives no address, so an own address on it is rejected, below an address-bearing parent and
+// at the top level alike.
+BOOST_AUTO_TEST_CASE(TestVoidEntryWithOwnAddressRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {
+      {"access", "RO"}, {"address", {{"offset", 16}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+
+  nlohmann::json nested = map;
+  nested["addressSpace"]["BSP"]["children"]["PARENT"]["children"]["VOID_WITH_ADDRESS"] = {
+      {"triggeredByInterrupt", {6}}, {"address", {{"offset", 20}}}, {"representation", {{"type", "void"}}}};
+  std::string nestedFile = "voidEntryWithOwnAddressNested_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(nestedFile, nested), ChimeraTK::logic_error);
+  std::remove(nestedFile.c_str());
+
+  nlohmann::json topLevel = map;
+  topLevel["addressSpace"]["VOID_WITH_ADDRESS"] = {
+      {"triggeredByInterrupt", {6}}, {"address", {{"offset", 20}}}, {"representation", {{"type", "void"}}}};
+  std::string topLevelFile = "voidEntryWithOwnAddressTop_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(topLevelFile, topLevel), ChimeraTK::logic_error);
+  std::remove(topLevelFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed entry passes access and selector on. A child without access is an interrupt register that
+// carries the parent's selector, and a child with an own access is a read-only register that still takes the
+// selector from above, since an own access suppresses only the interrupt pair.
+BOOST_AUTO_TEST_CASE(TestVoidEntryPassesAccessAndSelector) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["SEL"] = {
+      {"access", "RO"}, {"address", {{"offset", 32}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"] = {{"access", "RO"}, {"selectedBy", {{"register", "BSP.SEL"}, {"value", 1}}},
+      {"address", {{"offset", 16}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["VOID"] = {{"triggeredByInterrupt", {5}}, {"representation", {{"type", "void"}}}};
+  bsp["PARENT"]["children"]["VOID"]["children"]["INHERIT"] = {
+      {"address", {{"offset", 20}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["VOID"]["children"]["MODULE"] = {{"children",
+      {{"OWN_ACCESS",
+          {{"access", "RO"}, {"address", {{"offset", 24}}},
+              {"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "voidEntryPassesAccessAndSelector_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto inherit = regs.getBackendRegister("/BSP/PARENT/VOID/INHERIT");
+  BOOST_TEST((inherit.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((inherit.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{5})));
+  BOOST_REQUIRE(inherit.channels.size() == 1);
+  BOOST_REQUIRE(inherit.channels[0].selectedBy.has_value());
+  BOOST_TEST((inherit.channels[0].selectedBy->regPath == RegisterPath("/BSP/SEL")));
+  BOOST_TEST(inherit.channels[0].selectedBy->val == 1);
+
+  auto ownAccess = regs.getBackendRegister("/BSP/PARENT/VOID/MODULE/OWN_ACCESS");
+  BOOST_TEST((ownAccess.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+  BOOST_REQUIRE(ownAccess.channels.size() == 1);
+  BOOST_REQUIRE(ownAccess.channels[0].selectedBy.has_value());
+  BOOST_TEST((ownAccess.channels[0].selectedBy->regPath == RegisterPath("/BSP/SEL")));
+  BOOST_TEST(ownAccess.channels[0].selectedBy->val == 1);
+}
+
+/**********************************************************************************************************************/
+
+// Behind a void-typed entry the defaults of a top-level entry apply. The child takes the id the void entry
+// resolves, and it resolves IO channel 0 with one 4-byte element, not the parent's geometry.
+BOOST_AUTO_TEST_CASE(TestVoidEntryChildDefaultsBehindIt) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"access", "RO"}, {"address", {{"type", "DMA"}, {"channel", 3}, {"offset", 16}}},
+      {"numberOfElements", 2}, {"bytesPerElement", 8}, {"representation", {{"type", "fixedPoint"}, {"width", 64}}}};
+  bsp["PARENT"]["children"]["VOID"] = {{"triggeredByInterrupt", {5}}, {"representation", {{"type", "void"}}}};
+  bsp["PARENT"]["children"]["VOID"]["children"]["CHILD"] = {
+      {"address", {{"offset", 20}}}, {"representation", {{"type", "fixedPoint"}, {"width", 16}}}};
+
+  std::string tmpFile = "voidEntryChildDefaults_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto child = regs.getBackendRegister("/BSP/PARENT/VOID/CHILD");
+  BOOST_TEST((child.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((child.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{5})));
+  BOOST_TEST(child.bar == 0);
+  BOOST_TEST(child.address == 20);
+  BOOST_TEST(child.nElements == 1);
+  BOOST_TEST(child.elementPitchBits == 32);
+  BOOST_REQUIRE(child.channels.size() == 1);
+  BOOST_TEST(child.channels[0].width == 16);
+}
+
+/**********************************************************************************************************************/
+
+// A top-level void-typed entry parses without an address in its ancestry.
+BOOST_AUTO_TEST_CASE(TestTopLevelVoidEntryParses) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  // An address-bearing child of it resolves the defaults of a top-level entry, so the void entry is no synthetic
+  // address-bearing parent and adds no spurious register to the map.
+  map["addressSpace"]["VOID_TOP"] = {{"triggeredByInterrupt", {6}}, {"representation", {{"type", "void"}}},
+      {"children",
+          {{"CHILD", {{"address", {{"offset", 64}}}, {"representation", {{"type", "fixedPoint"}, {"width", 32}}}}}}}};
+
+  std::string tmpFile = "topLevelVoidEntry_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto reg = regs.getBackendRegister("/VOID_TOP");
+  BOOST_TEST((reg.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((reg.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{6})));
+  BOOST_TEST(reg.address == 0);
+  BOOST_TEST(reg.bar == 0);
+  BOOST_TEST(reg.nElements == 0);
+
+  auto child = regs.getBackendRegister("/VOID_TOP/CHILD");
+  BOOST_TEST((child.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((child.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{6})));
+  BOOST_TEST(child.address == 64);
+  BOOST_TEST(child.bar == 0);
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed entry takes its interrupt id from above like any entry, and parses without one where none resolves.
+BOOST_AUTO_TEST_CASE(TestVoidEntryInheritsInterrupt) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& bsp = map["addressSpace"]["BSP"]["children"];
+  bsp["PARENT"] = {{"triggeredByInterrupt", {4}}, {"address", {{"offset", 16}}},
+      {"representation", {{"type", "fixedPoint"}, {"width", 32}}}};
+  bsp["PARENT"]["children"]["VOID"] = {{"representation", {{"type", "void"}}}};
+  bsp["VOID_TOP"] = {{"representation", {{"type", "void"}}}};
+
+  std::string tmpFile = "voidEntryInheritsInterrupt_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto inherit = regs.getBackendRegister("/BSP/PARENT/VOID");
+  BOOST_TEST((inherit.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT));
+  BOOST_TEST((inherit.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{4})));
+
+  auto withoutId = regs.getBackendRegister("/BSP/VOID_TOP");
+  BOOST_TEST((withoutId.registerAccess == NumericAddressedRegisterInfo::Access::READ_WRITE));
+  BOOST_TEST(!withoutId.interruptId.has_value());
+  BOOST_TEST(withoutId.nElements == 0);
+}
+
+/**********************************************************************************************************************/
+
 BOOST_AUTO_TEST_SUITE_END()
