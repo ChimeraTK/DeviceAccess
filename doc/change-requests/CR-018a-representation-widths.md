@@ -17,8 +17,7 @@ a word
 follows from the element size and the `representation`. It changes behaviour that
 the base, the code at the branch's merge base, fixes at 32 bits for every
 `representation` that omits its `width`, and it lets a register that inherits its
-address omit its `representation`, which the base rejected. Both documents stay on
-one branch until this one moves to a branch of its own.
+address omit its `representation`, which the base rejected.
 
 ## Requirements
 
