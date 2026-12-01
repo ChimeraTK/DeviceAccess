@@ -7,7 +7,7 @@ gating register holds the configured value. Polled accessors honour the gate.
 change also unifies the wording on "gate": the jmap key `selectedBy` becomes
 `gatedBy`.
 
-Depends on: CR-011
+Depends on: CR-011, CR-018
 
 Status: READY TO IMPLEMENT (from TESTS REVIEWED)
 
@@ -837,3 +837,157 @@ polled -.->|send| appconsumer
    - The technique is already used in the tree: `parseInjectedGatedByFault` and `parseWithMapFormatVersion` (`tests/executables_src/testJsonMapFileParser.cpp:28-62`) load `simpleJsonFile.jmap`, patch it with nlohmann-json, write a temporary file and parse it; a map built inline is written with `std::ofstream(tmpFile) << map.dump(2)` (`tests/executables_src/testJsonMapFileParser.cpp:725-733`); and device-opening tests already pass a temporary path, `(dummy?map=<file>)` (`tests/executables_src/testDeviceToJmap.cc:164`).
    - The runtime fixtures can follow the same pattern: one shared base map, with the per-test variant written to a temporary file before the device is opened.
    - `gatedByInheritance.jmap` exists only for the inheritance rule, so it becomes unnecessary once P-1 restores inheritance and that rule is expressed on a 2D register of a shared map.
+
+## Extension after CR-018: no override of the gating register
+
+This section is folded in from CR-018e and follows CR-018
+(`doc/change-requests/CR-018-per-field-jmap-address-inheritance.md`), which it
+depends on: it uses that change's parent link, its `getGatedBy()` resolution, its
+`getPath()`, its `validate()` step and its `Channel::validate()`, so it cannot be
+implemented before CR-018.
+
+Terminology: this document uses `gatedBy` throughout, for the jmap key and for the
+runtime metadata alike. CR-018 and its split-out texts still speak of `selectedBy`,
+which is the same key and the same metadata before this change's rename: their
+`getSelectedBy()` is `getGatedBy()` here, their `getSelectedBySource()` is
+`getGatedBySource()` here, their `Channel::selectedBy` is `Channel::gatedBy` here,
+their anchor `jmap_module_selection_inheritance` is `jmap_module_gate_inheritance`
+here and their anchor `jmap_channel_selection` is `jmap_channel_gate` here.
+
+Synopsis: an inherited `gatedBy` is never overridden, so a map that gives its own
+gate below an entry that declares one is rejected, and the format documentation,
+the schema and the fixture stop describing an override.
+
+It changes behaviour that the branch's merge base allows: the base lets an own
+`gatedBy` override an inherited one and stores the result, while
+`doc/jmapFormat.dox`, `schemas/jmap.schema.json` and
+`tests/gatedByInheritance.jmap` state and exercise that override. Nothing acts on a
+gate at the merge base, so no working behaviour is lost.
+
+### Extension requirements
+
+Aspect: gate containment. An entry or channel that gives `gatedBy` itself declares
+it; a value it takes from an ancestor is inherited.
+
+- R-E1: An inherited `gatedBy` is never overridden. Neither an entry nor a channel
+  below one that declares `gatedBy` may give its own, and the parse rejects such a
+  map.
+  A gate covers a whole subtree: a gated 2D register already gates each of its
+  channels, and a gated parent already gates its children, so a gate of its own
+  below a declaring entry would contradict the gate above it.
+- R-E2: A bit field never declares one. A `gatedBy` on a bit field is not the
+  parser's check, which ignores the key; the schema rejects it, as CR-018b's R5
+  states for any further member on a bit field.
+- R-E3: The format version stays `1.0`. A map that gives an own `gatedBy` below an
+  entry that declares one, on that entry or on a channel below it, stops parsing.
+  Such a map parses at the merge base, which is the behaviour this extension
+  removes; the difference is accepted, so no migration follows.
+
+### Extension specifications
+
+The parse steps, the parent link and the gate resolution are CR-018's. This
+extension adds the rejection, the source path its message names, and the wording of
+the documents.
+
+#### JsonAddressSpaceEntry (modified)
+
+Location: src/JsonMapFileParser.cc (modified)
+
+- `RegisterPath getGatedBySource() const` (new): `getPath()` where the entry
+  declares the gate, else the parent's source, and empty at the top. It serves the
+  override rejection and its message only, naming the entry that declared the
+  effective gate.
+- `void validate() const` (new, CR-018) rejects an own `gatedBy` below an entry that
+  declares one, for the entry itself, with a message that names the declaring entry
+  through `getGatedBySource()`. The check sits here and not in a getter, since the
+  getters assume valid entries.
+- The two comments of the merge base that call a local `gatedBy` an override go: the
+  one on `applyRegisterGatedBy` ("A local 'gatedBy' overrides an inherited one") and
+  the one in `addInfos` ("The effective gate for this subtree: a local 'gatedBy'
+  overrides an inherited one"). CR-018 removes the helper and the inheritance
+  arguments they describe, so no comment restates the override.
+
+#### JsonAddressSpaceEntry::Channel (modified)
+
+Location: src/JsonMapFileParser.cc (modified)
+
+- `void validate(const RegisterPath& path, const RegisterPath& gatedBySource,
+  NumericAddressedRegisterInfo::Access access) const` (new, CR-018) rejects, for this
+  channel, an own `gatedBy` where `gatedBySource` is not empty, which is exactly the
+  case of a declaration above. `gatedBySource` serves the override rejection and its
+  message only, naming the declaring entry.
+- It reads the own gate from the `Channel::gatedBy` member, so the gate the channel
+  inherits needs no second check: the rejection in the entry's `validate()` covers
+  the gate the register resolves, whether or not the entry gives `channels`.
+- `JsonAddressSpaceEntry::validate()` calls this once per channel, since the channel
+  is the only member that carries a per-channel gate.
+
+#### Format documentation (modified)
+
+Location: doc/jmapFormat.dox (modified)
+
+- `jmap_module_gate_inheritance`: the sentence that the nearest ancestor's `gatedBy`
+  takes precedence goes, and so does the `REG_B` example that gives an own gate below
+  the declaring `MODULE`; its example states instead that a declaration above an
+  entry applies to it.
+- `jmap_channel_gate`: an inherited `gatedBy` is never overridden, so neither an
+  entry nor a channel below one that declares it may give its own, and a bit field
+  never declares one. This replaces the "own `gatedBy` overrides" and "nearest
+  ancestor takes precedence" statements.
+- `jmap_2d`: the sentence "Per-channel `gatedBy` declarations always override this
+  register-level default" goes, since a register-level gate reaches its channels as
+  an inherited one and is never overridden by them.
+
+#### JSON schema (modified)
+
+Location: schemas/jmap.schema.json (modified)
+
+- The `gatedBy` description of `addressSpaceEntry` and of `channel`: an own `gatedBy`
+  must not be given below a declaring entry, as description only, since a per-entry
+  schema cannot see an ancestor; the parser enforces the rule.
+- `channelChild`: an own `gatedBy` stays rejected by `additionalProperties: false`,
+  which covers R-E2 without a new constraint.
+
+### Extension test plan
+
+The cases go into `tests/executables_src/testJsonMapFileParser.cpp`, which CR-018
+extends with the injection helper all parser cases use. Each case's `Requirement:`
+line names the `R` bullets it covers, and its `Necessary:` line states why no other
+case covers them; neither appears in the test source. A rejection case expects
+`ChimeraTK::logic_error` and nothing more. `tests/gatedByInheritance.jmap` is read by
+`TestGatedByInheritance` only.
+
+Test cases in `tests/executables_src/testJsonMapFileParser.cpp` (modified):
+
+- `TestGatedByOverrideRejected`: an entry below a `gatedBy`-declaring parent that
+  gives its own `gatedBy` is rejected; so is a mutation that gives the channel
+  `INHERIT.CHANB.D1` an own gate.
+  Requirement: R-E1.
+  Necessary: no fixture entry or channel below a declaring one gives a gate of its
+  own, so both halves need a mutation; the mutations are exactly the declarations
+  this change removes from the fixture.
+- `TestGatedByInheritance` (modified): `INHERIT.REG_B`, `INHERIT.REG2D_OWN` and the
+  channel `INHERIT.CHANB.D1` give no gate of their own, and every register and
+  channel below `INHERIT` expects the gate `INHERIT` declares
+  (`/APP/OUTPUT_SELECT`, 3), the channel `D0`/`D1` pair of `CHANB` expecting it
+  twice. The rest of the fixture adaptation, `INHERIT` becoming a register that
+  declares the gate, is CR-018's.
+  Requirement: R-E1.
+  Necessary: it is the only case that asserts the gates of the three entries whose
+  overrides go, so a fixture edit that leaves an override in place shows up there
+  and nowhere else.
+
+Changes to the fixture `tests/gatedByInheritance.jmap` (modified):
+
+- Loses the own `gatedBy` of `INHERIT.REG_B`, `INHERIT.REG2D_OWN` and the channel
+  `INHERIT.CHANB.D1`, and the comments that call them overrides; the channel
+  `CHANA.C0`/`C1` and `CHANB.D0` keep inheriting.
+
+### Extension deferred issues
+
+- DI-46 [ACCEPTED] No case asserts a rejection message, since every rejection case
+  expects `ChimeraTK::logic_error` and nothing more, so `getGatedBySource()` is
+  exercised only by the parse succeeding and its use in the message rests on review.
+- DI-47 [ACCEPTED] A per-entry schema cannot see an ancestor, so it states the
+  override rule as description only while the parser enforces it; that agreement
+  rests on review, as CR-018 records for the schema.
