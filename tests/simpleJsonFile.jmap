@@ -235,7 +235,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x40200"
             },
             "enableRegister": "DAQ.DOUBLE_BUF.ENA",
@@ -335,7 +334,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x81200"
             },
             "enableRegister": "DAQ.DOUBLE_BUF.ENA",
@@ -629,7 +627,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x8123C"
             },
             "enableRegister": "DAQ.DOUBLE_BUF.ENA",
@@ -652,7 +649,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x81270"
             },
             "enableRegister": "DAQ.DOUBLE_BUF.ENA",

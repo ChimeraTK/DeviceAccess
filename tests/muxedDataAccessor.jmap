@@ -484,7 +484,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x2000"
             },
             "enableRegister": "TEST.DOUBLE_BUF.ENA",
@@ -522,7 +521,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "type": "DMA",
               "offset": "0x2000"
             },
             "enableRegister": "TEST.DOUBLE_BUF.ENA",
@@ -602,8 +600,6 @@
           },
           "doubleBuffering": {
             "secondaryBufferAddress": {
-              "channel": 0,
-              "type": "IO",
               "offset": 3024
             },
             "enableRegister": "TEST.DOUBLE_BUF.ENA",

@@ -458,10 +458,12 @@ Both alternatives map to the same address (\c 1246); they differ only in the sel
 \subsection jmap_double_buffering Double buffering
 
 A register that is fed by double-buffered DMA hardware is marked with a \c doubleBuffering object. It contains:
-\li \c secondaryBufferAddress - the address of the second (inactive) buffer, with the same members as a regular \c address.
+\li \c secondaryBufferAddress - mandatory; the address of the second (inactive) buffer. It gives only an \c offset, which lies on the same BAR as the register's own \c address. A \c type or \c channel on it is invalid.
 \li \c enableRegister - path of the register used to enable double buffering.
 \li \c readBufferRegister - path of the register reporting which buffer is currently active.
 \li \c index - the index of the buffer pair within the control registers.
+
+An entry may only give \c doubleBuffering when it is a register with a resolved address: an entry that is not a register (e.g. a module), or a void-typed register, is rejected.
 
 In addition to the main register, two read-only registers named \c NAME/BUF0 and \c NAME/BUF1 are created for the two buffers. Example:
 \verbatim
@@ -470,7 +472,7 @@ In addition to the main register, two read-only registers named \c NAME/BUF0 and
     "triggeredByInterrupt": [3, 0, 1],
     "address": { "type": "DMA", "offset": "0x40000" },
     "doubleBuffering": {
-      "secondaryBufferAddress": { "type": "DMA", "offset": "0x40200" },
+      "secondaryBufferAddress": { "offset": "0x40200" },
       "enableRegister": "DAQ.DOUBLE_BUF.ENA",
       "readBufferRegister": "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID",
       "index": 0
