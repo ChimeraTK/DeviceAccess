@@ -929,8 +929,7 @@ BOOST_AUTO_TEST_CASE(TestIsrDoubleBuffered) {
   std::ifstream base("simpleJsonFile.jmap");
   nlohmann::json map = nlohmann::json::parse(base);
   // Give DAQ/ISR a doubleBuffering block, reusing the DAQ.DOUBLE_BUF enable/read-buffer registers.
-  map["addressSpace"]["DAQ"]["children"]["ISR"]["doubleBuffering"] = {
-      {"secondaryBufferAddress", {{"type", "IO"}, {"channel", 5}, {"offset", 12}}},
+  map["addressSpace"]["DAQ"]["children"]["ISR"]["doubleBuffering"] = {{"secondaryBufferAddress", {{"offset", 12}}},
       {"enableRegister", "DAQ.DOUBLE_BUF.ENA"}, {"readBufferRegister", "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID"}};
 
   std::string tmpFile = "isrDoubleBuffered_" + std::to_string(getpid()) + ".jmap";
@@ -1442,16 +1441,6 @@ BOOST_AUTO_TEST_CASE(TestNamedChannelBitRangeMuxedChildSelectedBy) {
     BOOST_TEST(reg.channels[0].selectedBy->regPath == "/DAQ/MUX_SEL");
     BOOST_TEST(reg.channels[0].selectedBy->val == 2);
   }
-}
-
-/**********************************************************************************************************************/
-
-// A double-buffered register whose two buffers lie on different BARs is not supported and must fail fast with a
-// logic_error at parse time. The fixture is a 2D / named-channel register, directly covering the channel-slice case
-// that prompted the check (DoubleBufferingInfo::fill runs before any slices are derived).
-BOOST_AUTO_TEST_CASE(TestDoubleBufferDiffBarThrows) {
-  ChimeraTK::MapFileParser parser;
-  BOOST_CHECK_THROW(parser.parse("simpleJsonFile.diffBar.jmap"), ChimeraTK::logic_error);
 }
 
 /**********************************************************************************************************************/
@@ -2101,7 +2090,7 @@ BOOST_AUTO_TEST_CASE(TestDoubleBufferingWithInheritedAddress) {
   bsp["PARENT"]["children"]["BUFFERED"] = {{"numberOfElements", 4}, {"pitch", 4},
       {"representation", {{"type", "fixedPoint"}, {"width", 32}}},
       {"doubleBuffering",
-          {{"secondaryBufferAddress", {{"channel", 3}, {"offset", 4608}}}, {"enableRegister", "BSP.PARENT.ENA"},
+          {{"secondaryBufferAddress", {{"offset", 4608}}}, {"enableRegister", "BSP.PARENT.ENA"},
               {"readBufferRegister", "BSP.PARENT.INACTIVE_BUF_ID"}, {"index", 0}}}};
 
   std::string tmpFile = "doubleBufferingInheritedAddress_" + std::to_string(getpid()) + ".jmap";
@@ -2129,6 +2118,89 @@ BOOST_AUTO_TEST_CASE(TestDoubleBufferingWithInheritedAddress) {
   BOOST_TEST(buf1.address == 4608);
   BOOST_TEST(buf1.nElements == 4);
   BOOST_TEST((buf1.registerAccess == NumericAddressedRegisterInfo::Access::READ_ONLY));
+}
+
+/**********************************************************************************************************************/
+
+// A secondaryBufferAddress must be present, give its offset and give nothing else: the second buffer always lies on the
+// primary buffer's BAR, so a type or a channel on the block is rejected. The register's own address stays untouched, so
+// each variant isolates the fault on the doubleBuffering block alone.
+BOOST_AUTO_TEST_CASE(TestDoubleBufferingAddressRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+
+  const std::vector<nlohmann::json> faults = {
+      // secondaryBufferAddress omitted altogether.
+      nlohmann::json::object(),
+      // A present block without an offset: an absent key and an empty block are the same state.
+      {{"secondaryBufferAddress", nlohmann::json::object()}},
+      {{"secondaryBufferAddress", {{"_", "comment only"}}}},
+      // An offset plus the forbidden type.
+      {{"secondaryBufferAddress", {{"type", "DMA"}, {"offset", 0x82000}}}},
+      // An offset plus the forbidden channel, also the one the primary resolves to.
+      {{"secondaryBufferAddress", {{"channel", 0}, {"offset", 0x82000}}}},
+      {{"secondaryBufferAddress", {{"channel", 2}, {"offset", 0x82000}}}},
+  };
+
+  for(const auto& fault : faults) {
+    nlohmann::json injected = map;
+    nlohmann::json& block = injected["addressSpace"]["DAQ"]["children"]["MACRO_PULSE_NUMBER"]["doubleBuffering"];
+    for(const auto& [key, value] : fault.items()) {
+      block[key] = value;
+    }
+    if(!fault.contains("secondaryBufferAddress")) {
+      block.erase("secondaryBufferAddress");
+    }
+
+    std::string tmpFile = "doubleBufferingAddressRejected_" + std::to_string(getpid()) + ".jmap";
+    BOOST_CHECK_THROW(parseInjectedInterruptMap(tmpFile, injected), ChimeraTK::logic_error);
+    std::remove(tmpFile.c_str());
+  }
+}
+
+/**********************************************************************************************************************/
+
+// A void-typed register has no address the second buffer could follow, so a complete offset-only doubleBuffering on it
+// is rejected.
+BOOST_AUTO_TEST_CASE(TestVoidRegisterDoubleBuffered) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  map["addressSpace"]["BSP"]["children"]["VOID_INTERRUPT_0"]["doubleBuffering"] = {
+      {"secondaryBufferAddress", {{"offset", 4608}}}, {"enableRegister", "DAQ.DOUBLE_BUF.ENA"},
+      {"readBufferRegister", "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID"}, {"index", 0}};
+
+  std::string tmpFile = "voidRegisterDoubleBuffered_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(tmpFile, map), ChimeraTK::logic_error);
+  std::remove(tmpFile.c_str());
+}
+
+/**********************************************************************************************************************/
+
+// A module is not a register: fill() never consumes its doubleBuffering block. A module below a void-typed register has
+// no resolved address, and one nested in BSP inherits BSP's address; both are rejected, so no module slips through.
+BOOST_AUTO_TEST_CASE(TestModuleDoubleBuffered) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  const nlohmann::json doubleBuffering = {{"secondaryBufferAddress", {{"offset", 4608}}},
+      {"enableRegister", "DAQ.DOUBLE_BUF.ENA"}, {"readBufferRegister", "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID"}, {"index", 0}};
+
+  // A module below the void-typed register, whose children inherit no address.
+  nlohmann::json belowVoid = map;
+  belowVoid["addressSpace"]["BSP"]["children"]["VOID_INTERRUPT_0"]["children"]["MODULE"] = {
+      {"children", nlohmann::json::object()}};
+  belowVoid["addressSpace"]["BSP"]["children"]["VOID_INTERRUPT_0"]["children"]["MODULE"]["doubleBuffering"] =
+      doubleBuffering;
+  std::string belowVoidFile = "moduleBelowVoidDoubleBuffered_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(belowVoidFile, belowVoid), ChimeraTK::logic_error);
+  std::remove(belowVoidFile.c_str());
+
+  // A module nested in BSP without an own address, which inherits BSP's address.
+  nlohmann::json inheriting = map;
+  inheriting["addressSpace"]["BSP"]["children"]["MODULE"] = {{"children", nlohmann::json::object()}};
+  inheriting["addressSpace"]["BSP"]["children"]["MODULE"]["doubleBuffering"] = doubleBuffering;
+  std::string inheritingFile = "moduleInheritingAddressDoubleBuffered_" + std::to_string(getpid()) + ".jmap";
+  BOOST_CHECK_THROW(parseInjectedInterruptMap(inheritingFile, inheriting), ChimeraTK::logic_error);
+  std::remove(inheritingFile.c_str());
 }
 
 /**********************************************************************************************************************/
