@@ -2193,7 +2193,7 @@ BOOST_AUTO_TEST_CASE(TestAccessAndTriggeredByInterruptRejected) {
 BOOST_AUTO_TEST_CASE(TestSelectorOnWritableRegisterRejected) {
   std::ifstream base("simpleJsonFile.jmap");
   nlohmann::json map = nlohmann::json::parse(base);
-  nlohmann::json selector = {{"register", "SCALAR"}, {"value", 1}};
+  nlohmann::json selector = {{"register", "MUX"}, {"value", 1}};
 
   nlohmann::json ownSelector = map;
   ownSelector["addressSpace"]["BSP"]["children"]["GATED"] = {{"access", "WO"}, {"selectedBy", selector},

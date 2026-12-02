@@ -478,7 +478,7 @@ namespace ChimeraTK::detail {
     if(access) {
       return *access;
     }
-    if(getTriggeredByInterrupt()) {
+    if(triggeredByInterrupt) {
       return CatalogueAccess::INTERRUPT;
     }
     return _parent == nullptr ? CatalogueAccess::READ_WRITE : _parent->getAccess();
