@@ -5,7 +5,7 @@ or a channel carries from the element size and from the `representation` it
 gives, and states that one rule once, for every place a `representation`
 appears.
 
-Baseline: b9c845c9b333a532b8cc8199a45cd5091bd1c924
+Baseline: 71eb95333cd1e426c78f7476ffb1bc871c586069
 
 Depends on: CR-018, CR-021
 
@@ -171,6 +171,8 @@ the `jmap-formatter` submodule; this repository's pointer (modified)
   rejection of an own `width` other than `8` on it. Both sit in the one
   `representation` definition, which the entry, the `channel` and the
   `channelChild` reference, so the rule holds wherever a `representation` appears.
+- It builds on CR-021's schema commit, so this repository's pointer names a
+  `jmap-formatter` commit that carries both changes.
 
 ### chimeratk-map-to-jmap (modified)
 
@@ -192,8 +194,8 @@ test source. This change edits no fixture.
 
 The register's own word is asserted by the cases that stay with CR-018,
 `TestGoodMapFileParse` and `TestGeometryInheritanceAndOwnSampleWidth`, whose width
-assertions belong to this document. They are not repeated here, since both
-documents share a branch until this one moves to its own.
+assertions belong to this document. They are not repeated here, since this
+branch builds on CR-018's.
 
 - `tests/executables_src/testJsonMapFileParser.cpp` (modified)
   - `TestChannelsEntryInheritsAddressBecomesRegister` (shared with CR-018): the
