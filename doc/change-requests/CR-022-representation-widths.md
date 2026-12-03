@@ -1,23 +1,15 @@
-# CR-018a: representation widths and channel words
+# CR-022: representation widths and channel words
 
-Synopsis: The parser derives the width of the word a register or a channel
-carries from the element size and from the `representation` it gives, and states
-that one rule once, for every place a `representation` appears.
+Synopsis: Behaviour change: The parser derives the width of the word a register
+or a channel carries from the element size and from the `representation` it
+gives, and states that one rule once, for every place a `representation`
+appears.
+
+Baseline: b9c845c9b333a532b8cc8199a45cd5091bd1c924
+
+Depends on: CR-018, CR-021
 
 Status: IN PROGRESS
-
-This change is split out of CR-018
-(`doc/change-requests/CR-018-per-field-jmap-address-inheritance.md`) and depends on
-it: it shares that change's parse, which deserialises the entries, then rejects the
-invalid per-entry cases in a single `validate()` step, and then fills the register
-info from `const` getters. It uses CR-018's `validate()` and `Channel::validate()`,
-its `getPath()` for the rejection message and its element-size getters. This
-document adds the `effectiveRepresentation` helper and states only how the width of
-a word
-follows from the element size and the `representation`. It changes behaviour that
-the base, the code at the branch's merge base, fixes at 32 bits for every
-`representation` that omits its `width`, and it lets a register that inherits its
-address omit its `representation`, which the base rejected.
 
 ## Requirements
 
@@ -171,7 +163,8 @@ Location: doc/jmapFormat.dox (modified)
 
 ### JSON schema (modified)
 
-Location: schemas/jmap.schema.json (modified)
+Location: submodules/jmap-formatter/jmap.schema.json (modified), committed in
+the `jmap-formatter` submodule; this repository's pointer (modified)
 
 - `width` and the `representation` description: the defaults of
   `jmap_representation` above, including the fixed `8` of a `string` and the
@@ -243,5 +236,6 @@ documents share a branch until this one moves to its own.
   `TestGeometryInheritanceAndOwnSampleWidth`, so the register half of R1 and R2
   rests on those cases until the two documents share one branch, and on review
   for the time being.
-- DI-3 [ACCEPTED] `schemas/jmap.schema.json` and `doc/jmapFormat.dox` are not read
-  by any test, so the width rules stated there rest on review.
+- DI-3 [ACCEPTED] `submodules/jmap-formatter/jmap.schema.json` and
+  `doc/jmapFormat.dox` are not read by any test, so the width rules stated there
+  rest on review.
