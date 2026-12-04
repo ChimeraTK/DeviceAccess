@@ -76,7 +76,7 @@ namespace ChimeraTK {
     };
 
     struct DoubleBufferInfo {
-      uint64_t address;                        /**< Secondary buffer address */
+      uint64_t address;                        /**< Secondary buffer address, an offset on the register's own bar */
       RegisterPath enableRegisterPath;         /**< double buffer enable */
       RegisterPath inactiveBufferRegisterPath; /**< inactive register (BUF0/BUF1) */
       uint32_t index;                          /**< Index in enable register */

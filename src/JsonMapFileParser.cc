@@ -157,47 +157,15 @@ namespace ChimeraTK::detail {
 
   class JsonAddressSpaceEntry {
    public:
-    // The entry as the map file gives it, the values it inherits from its parent, which are resolved by the getters,
-    // and the fill and validate steps. The data members keep the JSON key names, so the macro below derives the keys
-    // from the member names.
-    struct DoubleBufferingInfo {
-      struct SecondAddress {
-        AddressType type{AddressType::DMA};
-        size_t channel{0};
-        HexValue offset{0};
-
-        NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(SecondAddress, type, channel, offset)
-      };
-
-      SecondAddress secondaryBufferAddress;
-      std::string enableRegister;
-      std::string readBufferRegister;
-      size_t index{0};
-
-      void fill(NumericAddressedRegisterInfo& info) const {
-        info.doubleBuffer->address = secondaryBufferAddress.offset.v;
-        // The two buffers of a double-buffered register must live on the same BAR.
-        const size_t secondaryBar =
-            ChimeraTK::detail::barFor(secondaryBufferAddress.type, secondaryBufferAddress.channel);
-        if(secondaryBar != info.bar) {
-          throw ChimeraTK::logic_error("Register " + info.pathName +
-              ": double-buffered registers whose two buffers lie on different BARs are not supported (primary "
-              "BAR " +
-              std::to_string(info.bar) + ", secondary BAR " + std::to_string(secondaryBar) + ").");
-        }
-        info.doubleBuffer->enableRegisterPath = enableRegister;
-        info.doubleBuffer->inactiveBufferRegisterPath = readBufferRegister;
-        info.doubleBuffer->index = index;
-      }
-
-      NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(
-          DoubleBufferingInfo, secondaryBufferAddress, enableRegister, readBufferRegister, index)
-    };
-
     /**
      * The address of an entry, and the resolved address getAddress() returns. The same type serves both, so a resolved
      * one is only as complete as getAddress() forms it: it carries all three fields, while parsing rejects an own
      * address without an offset.
+     *
+     * It has three uses. An entry's own \c address gives an offset and optionally the type and channel it does not
+     * inherit from the entry above. The resolved address getAddress() returns always carries all three fields. A
+     * register's \c secondaryBufferAddress carries the offset only: a type or channel on it is rejected, since the
+     * second buffer always lies on the register's own BAR.
      */
     struct Address {
       std::optional<AddressType> type;
@@ -205,6 +173,28 @@ namespace ChimeraTK::detail {
       std::optional<HexValue> offset;
 
       NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(Address, type, channel, offset)
+    };
+
+    // The entry as the map file gives it, the values it inherits from its parent, which are resolved by the getters,
+    // and the fill and validate steps. The data members keep the JSON key names, so the macro below derives the keys
+    // from the member names.
+    struct DoubleBufferingInfo {
+      // The optional tells an omitted block from a present one, whose Address then shows whether it gives the offset.
+      std::optional<Address> secondaryBufferAddress;
+      std::string enableRegister;
+      std::string readBufferRegister;
+      size_t index{0};
+
+      void fill(NumericAddressedRegisterInfo& info) const {
+        // validate() guarantees that the block is present and gives its offset.
+        info.doubleBuffer->address = secondaryBufferAddress.value().offset.value().v;
+        info.doubleBuffer->enableRegisterPath = enableRegister;
+        info.doubleBuffer->inactiveBufferRegisterPath = readBufferRegister;
+        info.doubleBuffer->index = index;
+      }
+
+      NLOHMANN_DEFINE_TYPE_INTRUSIVE_WITH_DEFAULT(
+          DoubleBufferingInfo, secondaryBufferAddress, enableRegister, readBufferRegister, index)
     };
 
     /// The bar of an entry's address, with the base's IO and channel 0 defaults applied to the omitted fields.
@@ -545,6 +535,24 @@ namespace ChimeraTK::detail {
     // optional. A present address with all fields omitted is rejected as well, before the other checks.
     if(address && !address->offset) {
       throw ChimeraTK::logic_error("Address without offset: " + path);
+    }
+    if(doubleBuffering) {
+      // The second buffer lies on the register's own BAR, so the block may only name a register: fill() never
+      // consumes it on a module, and a void-typed register has no address it could follow.
+      if(!isRegister() || isVoid() || !getAddress()) {
+        throw ChimeraTK::logic_error(
+            "doubleBuffering may only be given on a register with a resolved address: " + path);
+      }
+      if(!doubleBuffering->secondaryBufferAddress) {
+        throw ChimeraTK::logic_error("secondaryBufferAddress is missing: " + path);
+      }
+      const Address& secondary = *doubleBuffering->secondaryBufferAddress;
+      if(!secondary.offset) {
+        throw ChimeraTK::logic_error("secondaryBufferAddress without offset: " + path);
+      }
+      if(secondary.type || secondary.channel) {
+        throw ChimeraTK::logic_error("secondaryBufferAddress takes only an offset, not 'type' or 'channel': " + path);
+      }
     }
     if(triggeredByInterrupt) {
       rejectEmptyTriggeredByInterrupt(path);

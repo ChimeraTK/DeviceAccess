@@ -929,8 +929,7 @@ BOOST_AUTO_TEST_CASE(TestIsrDoubleBuffered) {
   std::ifstream base("simpleJsonFile.jmap");
   nlohmann::json map = nlohmann::json::parse(base);
   // Give DAQ/ISR a doubleBuffering block, reusing the DAQ.DOUBLE_BUF enable/read-buffer registers.
-  map["addressSpace"]["DAQ"]["children"]["ISR"]["doubleBuffering"] = {
-      {"secondaryBufferAddress", {{"type", "IO"}, {"channel", 5}, {"offset", 12}}},
+  map["addressSpace"]["DAQ"]["children"]["ISR"]["doubleBuffering"] = {{"secondaryBufferAddress", {{"offset", 12}}},
       {"enableRegister", "DAQ.DOUBLE_BUF.ENA"}, {"readBufferRegister", "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID"}};
 
   std::string tmpFile = "isrDoubleBuffered_" + std::to_string(getpid()) + ".jmap";
@@ -1442,16 +1441,6 @@ BOOST_AUTO_TEST_CASE(TestNamedChannelBitRangeMuxedChildSelectedBy) {
     BOOST_TEST(reg.channels[0].selectedBy->regPath == "/DAQ/MUX_SEL");
     BOOST_TEST(reg.channels[0].selectedBy->val == 2);
   }
-}
-
-/**********************************************************************************************************************/
-
-// A double-buffered register whose two buffers lie on different BARs is not supported and must fail fast with a
-// logic_error at parse time. The fixture is a 2D / named-channel register, directly covering the channel-slice case
-// that prompted the check (DoubleBufferingInfo::fill runs before any slices are derived).
-BOOST_AUTO_TEST_CASE(TestDoubleBufferDiffBarThrows) {
-  ChimeraTK::MapFileParser parser;
-  BOOST_CHECK_THROW(parser.parse("simpleJsonFile.diffBar.jmap"), ChimeraTK::logic_error);
 }
 
 /**********************************************************************************************************************/
@@ -2100,7 +2089,7 @@ BOOST_AUTO_TEST_CASE(TestDoubleBufferingWithInheritedAddress) {
   bsp["PARENT"]["children"]["BUFFERED"] = {{"numberOfElements", 4}, {"pitch", 4},
       {"representation", {{"type", "fixedPoint"}, {"width", 32}}},
       {"doubleBuffering",
-          {{"secondaryBufferAddress", {{"channel", 3}, {"offset", 4608}}}, {"enableRegister", "BSP.PARENT.ENA"},
+          {{"secondaryBufferAddress", {{"offset", 4608}}}, {"enableRegister", "BSP.PARENT.ENA"},
               {"readBufferRegister", "BSP.PARENT.INACTIVE_BUF_ID"}, {"index", 0}}}};
 
   std::string tmpFile = "doubleBufferingInheritedAddress_" + std::to_string(getpid()) + ".jmap";

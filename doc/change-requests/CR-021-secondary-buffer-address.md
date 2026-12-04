@@ -10,7 +10,7 @@ Baseline: 39c44d7925c7244efe8a8a8c362d5ad42840b0e8
 
 Depends on: CR-018
 
-Status: READY TO IMPLEMENT
+Status: IMPLEMENTED
 
 ## Requirements
 
@@ -206,3 +206,9 @@ through `parseInjectedInterruptMap`.
     `testNumericAddressedBackendRegisterAccessor` and
     `testNumericAddressedBackendUnified`; `groupedDemux.jmap` in
     `testGroupedDemultiplexing`.
+
+## Deferred issue
+
+- DI-1 [ACCEPTED] testUioBackendUnified fails in this environment with 'UioMmap
+  construction failed'; the test uses no jmap and the failure is an environment
+  dependency (kernel UIO device), unrelated to this change request.
