@@ -10,7 +10,7 @@ Baseline: 39c44d7925c7244efe8a8a8c362d5ad42840b0e8
 
 Depends on: CR-018
 
-Status: STYLE REVIEWED
+Status: IMPLEMENTATION REVIEWED
 
 ## Requirements
 
@@ -223,3 +223,8 @@ through `parseInjectedInterruptMap`.
   line 149 and the new comment in src/JsonMapFileParser.cc uses "BAR" too. The
   wording follows the Specification verbatim ("own `bar`"), so it is a
   document-level wording nit, not an implementation deviation.
+- DI-4 [ACCEPTED] The branch carries commit 455c2ee17, a fixup to CR-018's first
+  commit that edits
+  doc/change-requests/CR-018-per-field-jmap-address-inheritance.md before
+  CR-021's first commit. It is outside this change request and touches no code;
+  it folds into CR-018 and needs no work here.
