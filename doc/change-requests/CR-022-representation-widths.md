@@ -21,8 +21,9 @@ the element size its element width. A channel's element size is its own and neve
 the entry's. The rules below hold wherever a `representation` appears: on an
 entry, on a channel and on a bit field of a channel.
 
-- R1: a register that gives neither `representation` nor `channels` gets a
-  fixed-point word whose width is its element size in bits.
+- R1: a register that gives neither `representation` nor `channels` has an own
+  `address` by CR-018's register definition and gets a fixed-point word whose
+  width is its element size in bits.
 - R2: a `representation` that omits `width` takes the element size in bits.
 - R3: a `string` `representation` is the exception: its width is always `8`,
   whatever the element size, since a character is one byte and the map states no
@@ -40,10 +41,10 @@ below, and the maps whose behaviour changes are listed and accepted.
   `8` on a `string` `representation` stops parsing.
 - R7: The following maps behave differently after the change. These differences
   are accepted, so no migration follows.
-  - A register without a `representation` gets a word of its element size in bits,
-    not a 32-bit word, and one that inherits its address parses, where the base
-    rejected it for want of a `representation`. A given `representation` that omits
-    `width` gets its element size in bits instead of `32`.
+  - A register of R1 gets a word of its element size in bits, not a 32-bit word.
+    CR-018 leaves this case at the baseline's 32-bit default; this change alters
+    exactly that. A given `representation` that omits `width` gets its element
+    size in bits instead of `32`.
   - A channel without a `representation` gets a word of its own element size
     instead of a 32-bit word, and so does a channel's `representation` that omits
     `width`.
@@ -164,15 +165,16 @@ Location: doc/jmapFormat.dox (modified)
 ### JSON schema (modified)
 
 Location: submodules/jmap-formatter/jmap.schema.json (modified), committed in
-the `jmap-formatter` submodule; this repository's pointer (modified)
+the `jmap-formatter` submodule and pushed; this repository's pointer (modified)
+is updated to that commit
 
 - `width` and the `representation` description: the defaults of
   `jmap_representation` above, including the fixed `8` of a `string` and the
   rejection of an own `width` other than `8` on it. Both sit in the one
   `representation` definition, which the entry, the `channel` and the
   `channelChild` reference, so the rule holds wherever a `representation` appears.
-- It builds on CR-021's schema commit, so this repository's pointer names a
-  `jmap-formatter` commit that carries both changes.
+- It builds on CR-021's schema commit, so the pointer names a submodule commit
+  that carries both changes.
 
 ### chimeratk-map-to-jmap (modified)
 
@@ -198,24 +200,22 @@ assertions belong to this document. They are not repeated here, since this
 branch builds on CR-018's.
 
 - `tests/executables_src/testJsonMapFileParser.cpp` (modified)
-  - `TestChannelsEntryInheritsAddressBecomesRegister` (shared with CR-018): the
-    case builds an address-less `channels` entry below an address-bearing parent
-    on `DMA` channel 3, whose `bytesPerElement` differs from a channel's default.
-    This document asserts the words of its channels: a channel that omits its
-    `representation` gets a fixed-point word of its own element size, not the
-    parent's, and a channel that gives a `representation` with only its `type`
-    gets its own element size as its `width`. The address, geometry and slice
-    assertions of the case are CR-018's.
+  - `TestChannelsEntryWithoutRepresentation`: a `channels` entry with an own
+    `address` and `bytesPerElement: 8` below an address-bearing parent on `DMA`
+    channel 3, whose `bytesPerElement` differs from its channels'. This document
+    asserts the words of its channels: a channel that omits its `representation`
+    gets a fixed-point word of its own element size, not the entry's, and a
+    channel that gives a `representation` with only its `type` gets its own
+    element size as its `width`. The address, geometry and slice assertions of
+    the case are CR-018's.
     - Requirement: R4, R2, R7.
     - Necessary: every `channels` entry in the existing maps gives each channel a
       `representation`, so a channel's word default and a channel `representation`
-      without `width` are untested; the parent's element size differs from the
-      channel's default, so a channel that wrongly inherited it fails.
-  - `TestRegisterWithoutRepresentation`: a parent with an own `address` and
-    `bytesPerElement: 8`, whose address-less child gives no `representation` and gets
-    a fixed-point word of `64` bits where the base rejected it; and a top-level
-    register with an own `address`, `bytesPerElement: 8` and no `representation`,
-    which gets a `64`-bit word instead of the base's `32`.
+      without `width` are untested; the entry's element size differs from the
+      channel's, so a channel that wrongly inherited it fails.
+  - `TestRegisterWithoutRepresentation`: a register with an own `address`,
+    `bytesPerElement: 8` and no `representation` gets a fixed-point word of `64`
+    bits, where the base and CR-018 give `32`.
     - Requirement: R1, R7.
     - Necessary: no fixture leaves out a `representation`, and the element size
       differs from the four-byte default, so a `32`-bit word or a word of the wrong
