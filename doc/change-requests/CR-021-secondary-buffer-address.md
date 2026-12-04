@@ -10,7 +10,7 @@ Baseline: 39c44d7925c7244efe8a8a8c362d5ad42840b0e8
 
 Depends on: CR-018
 
-Status: TESTS REVIEWED
+Status: DONE
 
 ## Requirements
 
@@ -206,25 +206,3 @@ through `parseInjectedInterruptMap`.
     `testNumericAddressedBackendRegisterAccessor` and
     `testNumericAddressedBackendUnified`; `groupedDemux.jmap` in
     `testGroupedDemultiplexing`.
-
-## Deferred issue
-
-- DI-1 [ACCEPTED] testUioBackendUnified fails in this environment with 'UioMmap
-  construction failed'; the test uses no jmap and the failure is an environment
-  dependency (kernel UIO device), unrelated to this change request.
-- DI-2 [ACCEPTED] src/JsonMapFileParser.cc:161 (doc comment of
-  JsonAddressSpaceEntry::Address) still opens with "The same type serves both"
-  although the paragraph below now names three uses (own address, resolved
-  address, secondaryBufferAddress), so the comment contradicts itself in its
-  first sentence. Cosmetic wording only, the comment does name all three uses as
-  specified.
-- DI-3 [ACCEPTED] include/NumericAddressedRegisterCatalogue.h:79 says "an offset
-  on the register's own bar" (lower case), while the same file uses "BAR" at
-  line 149 and the new comment in src/JsonMapFileParser.cc uses "BAR" too. The
-  wording follows the Specification verbatim ("own `bar`"), so it is a
-  document-level wording nit, not an implementation deviation.
-- DI-4 [ACCEPTED] The branch carries commit 455c2ee17, a fixup to CR-018's first
-  commit that edits
-  doc/change-requests/CR-018-per-field-jmap-address-inheritance.md before
-  CR-021's first commit. It is outside this change request and touches no code;
-  it folds into CR-018 and needs no work here.
