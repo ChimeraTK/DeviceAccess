@@ -170,24 +170,20 @@ rejection case expects `ChimeraTK::logic_error` and nothing more. Each case's
 states why no other case covers them; neither appears in the test source. This
 change edits no fixture.
 
-Two existing cases keep their maps but gain the width assertions this document
-owns:
-
-- `TestGoodMapFileParse` (modified): `BSP.SOME_INFO`, a `string` representation
-  without an own `width`, asserts `channels[0].width` `8` instead of the base's
-  `32`.
-  - Requirement: R3, R6.
-  - Necessary: it is the only real fixture with a `string` representation, so it
-    pins the positive half of R3 that `TestStringWidthEntryRejected` cannot.
-- `TestGeometryInheritanceAndOwnSampleWidth` (modified): the three registers with
-  an omitted `representation` width assert `channels[0].width` `16`, `64` and
-  `64`, next to their raw types.
-  - Requirement: R2, R6.
-  - Necessary: the case already varies the element size from the four-byte
-    default; without the `width` assertions it only proves the raw type, which
-    does not observe the width rule.
-
 - `tests/executables_src/testJsonMapFileParser.cpp` (modified)
+  - `TestGoodMapFileParse` (modified): `BSP.SOME_INFO`, a `string` representation
+    without an own `width`, asserts `channels[0].width` `8` instead of the base's
+    `32`.
+    - Requirement: R3, R6.
+    - Necessary: it is the only real fixture with a `string` representation, so
+      it pins the positive half of R3 that `TestStringWidthEntryRejected` cannot.
+  - `TestGeometryInheritanceAndOwnSampleWidth` (modified): the three registers
+    with an omitted `representation` width assert `channels[0].width` `16`, `64`
+    and `64`, next to their raw types.
+    - Requirement: R2, R6.
+    - Necessary: the case already varies the element size from the four-byte
+      default; without the `width` assertions it only proves the raw type, which
+      does not observe the width rule.
   - `TestChannelsEntryWithoutRepresentation`: a `channels` entry with an own
     `address` (an offset, below an address-bearing parent on `DMA` channel 3),
     `bytesPerElement: 8` and `pitch: 8`, with two channels at offsets `0` and
