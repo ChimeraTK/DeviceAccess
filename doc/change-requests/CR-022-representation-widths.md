@@ -15,7 +15,8 @@ Status: IN PROGRESS
 
 Aspect: the word of an element. A `representation` carries a `type` and a `width`
 in bits, and the parser writes it into the register info as the word of one
-element, a `ChannelInfo`. This document calls the `bytesPerElement` of an entry or
+element, a `ChannelInfo`. An own value is one the map states. This document calls
+the `bytesPerElement` of an entry or
 a channel its element size, in bytes: an entry takes its own, or the parent's
 where CR-018 inherits the geometry, and four bytes where neither gives one; a
 channel takes its own, four bytes where it omits the member. Eight times the
@@ -44,15 +45,15 @@ below, and the maps whose behaviour changes are listed and accepted.
     than `32` or `64` stops parsing in the existing data-descriptor check.
 - R6: The following maps behave differently after the change. These differences
   are accepted, so no migration follows.
-  - A register of R1 gets a word of its element width, not a 32-bit word.
-    CR-018 leaves this case at the baseline's 32-bit default; this change alters
-    exactly that. A given `representation` that omits `width` gets its element
-    width instead of `32`.
-  - A channel without a `representation` gets a word of its own element width
-    instead of a 32-bit word, and so does a channel's `representation` that omits
-    `width`.
-  - A `string` `representation` that omits its `width` gets `8` instead of 32
-    bits.
+  - R1: a register with an own `address`, no `representation` and no `channels`
+    gets a word of its element width, not a 32-bit word. CR-018 leaves this case at the
+    baseline's 32-bit default; this change alters exactly that.
+  - R2: a given `representation` that omits `width` gets its element width
+    instead of `32`.
+  - R4: a channel without a `representation` gets a word of its own element
+    width instead of a 32-bit word.
+  - R3: a `string` `representation` that omits its `width` gets `8` instead of
+    `32` bits.
 - R7: `chimeratk-map-to-jmap` keeps its output parseable: it writes an explicit
   `width` on every fixed-point and IEEE754 representation, so those registers
   keep their word, and omits `width` for `void` and `string`, so a `string` gets
@@ -80,6 +81,8 @@ Location: src/JsonMapFileParser.cc (modified)
   - `Representation::fill` and `makeChannelInfo` call it, so the width rule of
     R1, R2, R3 and R4 exists once and not per call site.
   - Its result narrows to `ChannelInfo::width`, a `uint32_t`, as in the base.
+  - A file-local `constexpr size_t stringWidth = 8` is the one value
+    `effectiveWidth` and `validate` use.
 - `void fill(NumericAddressedRegisterInfo& info, size_t offset, size_t
   bytesPerElem) const` stays: it takes the width from
   `effectiveWidth(bytesPerElem * 8)` and keeps its `bitOffset` and `isBitRange`
@@ -91,6 +94,14 @@ Location: src/JsonMapFileParser.cc (modified)
 - `Channel::representation` stays a `Representation` by value. A map that omits
   the member leaves the default fixed-point representation, whose omitted `width`
   `effectiveWidth` resolves to the channel's element width (R4).
+
+### JsonAddressSpaceEntry::Channel (modified)
+
+Location: src/JsonMapFileParser.cc (modified)
+
+- `size_t elementWidth() const` (new): `bytesPerElement * 8`, so the slice
+  creation and any other caller use the channel's own size without repeating the
+  conversion.
 
 ### JsonAddressSpaceEntry::validate (modified)
 
@@ -114,7 +125,7 @@ Location: src/JsonMapFileParser.cc (modified)
 - The proper-bit-range check before a child slice is created reads the same
   resolved width, so the value that decides whether a child is a bit range is the
   value written into its `ChannelInfo`.
-  - The channel's element width is its own `bytesPerElement` times eight.
+  - The slice's `wordBits` comes from `Channel::elementWidth()`.
     `bytesPerElement` is a `size_t` defaulting to four, so an omitted member is
     that default, not an absent value.
 
@@ -129,6 +140,8 @@ Location: doc/jmapFormat.dox (modified)
   `8`. A channel without a `representation` gets a word of its own element width.
   - The existing note that a `fixedPoint` width may be smaller than the element
     width stays; this change adds no check for a larger one.
+- `jmap_bitfields` and `jmap_channel_bitfields` keep referring to
+  `jmap_representation` for the width; no separate default is stated there.
 - The map format version stays `1.0`, so no version text changes (R5).
 
 ### JSON schema (modified)
