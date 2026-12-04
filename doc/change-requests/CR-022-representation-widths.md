@@ -164,17 +164,15 @@ Location: doc/jmapFormat.dox (modified)
 
 ### JSON schema (modified)
 
-Location: submodules/jmap-formatter/jmap.schema.json (modified), committed in
-the `jmap-formatter` submodule and pushed; this repository's pointer (modified)
-is updated to that commit
+Location: submodules/jmap-formatter/jmap.schema.json (modified), committed and
+pushed in the `jmap-formatter` submodule on top of CR-021's schema commit; this
+repository's pointer (modified) is updated to that commit
 
 - `width` and the `representation` description: the defaults of
   `jmap_representation` above, including the fixed `8` of a `string` and the
   rejection of an own `width` other than `8` on it. Both sit in the one
   `representation` definition, which the entry, the `channel` and the
   `channelChild` reference, so the rule holds wherever a `representation` appears.
-- It builds on CR-021's schema commit, so the pointer names a submodule commit
-  that carries both changes.
 
 ### chimeratk-map-to-jmap (modified)
 
