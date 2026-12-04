@@ -246,12 +246,10 @@ def _split_register_line(line: str) -> RegisterDescr | None:
 # -- Representation construction ----------------------------------------------
 
 
-def _make_representation(reg: RegisterDescr) -> dict[str, str | int | bool | list[int]] | None:
+def _make_representation(reg: RegisterDescr) -> dict[str, str | int | bool | list[int]]:
     """Build a jmap ``representation`` block from parsed register descriptor.
 
-    Returns ``None`` when the representation matches the jmap defaults
-    (fixedPoint, 32-bit, unsigned, 0 fractional bits) so that the field
-    can be omitted from the output, keeping the JSON compact.
+    The ``type`` is always present, so a converted map never inherits it.
     """
     reg_type = reg.get('type', 'fixedPoint')
     width = reg.get('width', 32)
@@ -279,10 +277,6 @@ def _make_representation(reg: RegisterDescr) -> dict[str, str | int | bool | lis
     if signed_flag:
         rep['isSigned'] = True
 
-    # Completely default fixed-point -> omit the block
-    if rep == {'type': 'fixedPoint'}:
-        return None
-
     return rep
 
 
@@ -295,16 +289,33 @@ def _make_address(reg: RegisterDescr | dict[str, Any]) -> dict[str, Any]:
     In the classic map format a bar value of 13 or higher denotes a DMA
     (direct memory access) register.  Such registers map to a jmap address
     with ``type = "DMA"`` and ``channel = bar - 13``.  Lower bars are plain
-    I/O registers whose bar is used directly as the channel; the ``type``
-    field is omitted in that case because "IO" is the jmap default.
+    I/O registers whose bar is used directly as the channel and whose
+    ``type`` is ``"IO"``.
+
+    The ``type`` is always present, so a converted map never inherits it:
+    an address without a ``type`` would take the type of the entry above it,
+    which resolves a different bar below a ``DMA`` parent.
     """
     bar = reg['bar']
-    addr_entry: dict[str, Any] = {'channel': bar}
     if bar >= 13:
-        addr_entry['type'] = 'DMA'
-        addr_entry['channel'] = bar - 13
+        addr_entry: dict[str, Any] = {'type': 'DMA', 'channel': bar - 13}
+    else:
+        addr_entry = {'type': 'IO', 'channel': bar}
     addr_entry['offset'] = _format_address(reg['address'])
     return addr_entry
+
+
+def _write_access(entry: dict[str, Any], reg: RegisterDescr, interrupt_ids) -> None:
+    """Write the access of a register, and its interrupt instead where it is interrupt-driven.
+
+    ``access`` and ``triggeredByInterrupt`` are mutually exclusive, so an interrupt-driven register
+    writes the interrupt and no access. The relevant key is always written, because a converted map
+    must not depend on what it would inherit from a parent.
+    """
+    if interrupt_ids:
+        entry['triggeredByInterrupt'] = interrupt_ids
+        return
+    entry['access'] = _access_to_jmap(reg['accessType'])
 
 
 def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
@@ -316,9 +327,13 @@ def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
        These are pure interrupt triggers without an address.  Only
        ``triggeredByInterrupt`` and ``representation: {type: void}`` are set.
 
-    2. **Normal registers**: Access mode, interrupt IDs, number of elements,
-       bytes-per-element, address, and representation are conditionally emitted
-       (default-valued fields are omitted to keep the output compact).
+    2. **Normal registers**: Number of elements, bytes-per-element and address are
+       conditionally emitted (default-valued fields are omitted to keep the output
+       compact). The access or interrupt trigger and the ``representation`` type are
+       written on every register (R6).
+
+    The ``representation`` type and the access are written on every register, so
+    the converted map resolves them itself instead of inheriting them.
     """
     n_elements = reg['nElements']
     reg_type = reg['type']
@@ -329,12 +344,7 @@ def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
     # register.  Emit its address/access/interrupts plus the promoted
     # numberOfElements/pitch/channels instead of the standard scalar/1D fields.
     if 'channels' in reg:
-        if reg['accessType'] != 'INTERRUPT':
-            access = _access_to_jmap(reg['accessType'])
-            if access != 'RW':
-                entry['access'] = access
-        if interrupt_ids:
-            entry['triggeredByInterrupt'] = interrupt_ids
+        _write_access(entry, reg, interrupt_ids)
         entry['address'] = _make_address(reg)
         entry['numberOfElements'] = reg['numberOfElements']
         entry['pitch'] = reg['pitch']
@@ -343,25 +353,15 @@ def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
 
     # -- Void interrupt registers ---------------------------------------------
     # These are pure notification points: no address, no data, just a
-    # triggeredByInterrupt list and a "void" representation type.
+    # triggeredByInterrupt list and a "void" representation type. A void-typed
+    # entry carries no access, so neither access nor access-carrying fields are written.
     if reg_type == 'void' and n_elements == 0:
         entry['triggeredByInterrupt'] = interrupt_ids
         entry['representation'] = {'type': 'void'}
         return
 
-    # -- Access mode ----------------------------------------------------------
-    # INTERRUPT access implies read-only; omit the field when it matches
-    # the jmap default (RW).
-    if reg['accessType'] != 'INTERRUPT':
-        access = _access_to_jmap(reg['accessType'])
-        if access != 'RW':
-            entry['access'] = access
-
-    # -- Interrupt triggers ---------------------------------------------------
-    # Non-void registers can also be interrupt-triggered (they still have
-    # address/data but only produce values when the interrupt fires).
-    if interrupt_ids:
-        entry['triggeredByInterrupt'] = interrupt_ids
+    # -- Access mode and interrupt triggers -----------------------------------
+    _write_access(entry, reg, interrupt_ids)
 
     # -- Number of elements ---------------------------------------------------
     # Omit the field when it matches the jmap default of 1.
@@ -379,15 +379,12 @@ def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
 
     # -- Address --------------------------------------------------------------
     # Always emit address blocks for non-void registers that have them.
-    # The "type" field is omitted when "I/O" (the default in the C++ parser).
     # A bar of 13 or higher denotes a DMA register (see ``_make_address``).
     if reg['address'] is not None:
         entry['address'] = _make_address(reg)
 
     # -- Representation -------------------------------------------------------
-    rep = _make_representation(reg)
-    if rep:
-        entry['representation'] = rep
+    entry['representation'] = _make_representation(reg)
 
 
 # -- Tree construction --------------------------------------------------------
@@ -395,8 +392,7 @@ def _fill_entry_from_reg(entry: dict[str, Any], reg: RegisterDescr) -> None:
 # (e.g. "APP.MODULE0.WORD_USER1" or "/int_ctrls/controller5/active_ints").
 # The tree-building functions below split these into components, create nested
 # module nodes, and attach register data at the leaves.  Pure module containers
-# (nodes with children but no data) are emitted without an address -- the C++
-# parser can handle address-less parent nodes.
+# (nodes with children but no data) are emitted without an address.
 
 
 def _insert_into_tree(tree: dict[str, Any], components: list[str], reg: RegisterDescr) -> None:
@@ -434,14 +430,13 @@ def _serialize_tree(tree: dict[str, Any], parent_data: RegisterDescr | None = No
       ``children`` dictionary (this happens when a module also has its own
       register data, e.g. ``BSP`` in simpleJsonFile.jmap).
     * **Node with children only** (pure container) - emitted with just a
-      ``children`` dictionary and *no* address.  The C++ parser can handle
-      address-less parent nodes as long as no child requires the parent in
-      the catalogue, which is the case when the children have their own
-      addresses.
+      ``children`` dictionary and *no* address.
+
+    Every register writes the fields it would otherwise inherit, so the
+    converted map has the same meaning above or below a register parent.
 
     The *parent_data* parameter (register data of the parent node) is
-    accepted but currently unused; it exists for future use if parent-address
-    inheritance needs to be implemented.
+    accepted but currently unused.
     """
     entries: dict[str, Any] = {}
     for name in sorted(tree.keys()):
@@ -462,59 +457,6 @@ def _serialize_tree(tree: dict[str, Any], parent_data: RegisterDescr | None = No
 
         entries[name] = entry
     return entries
-
-
-def _ensure_void_parents(entries):
-    """Wrap top-level void registers inside synthetic parent modules.
-
-    The C++ ``JsonMapFileParser`` requires every entry with a
-    ``representation.type == "void"`` to be a child of a register that
-    exists in the catalogue (has an ``address``).  Top-level void registers
-    would fail with "Register '/' does not exist" because there is no
-    catalogue entry for the root path.
-
-    This function detects such entries, groups them by their interrupt-ID
-    chain, and wraps each group in a synthetic module with a dummy address.
-    The synthetic parent is named after the interrupt IDs (e.g.
-    ``interrupt_4_8_2``).
-    """
-    # Separate entries into those that need a parent (void, no address)
-    # and those that don't.
-    needs_parent = {}
-    non_void_entries = {}
-    for name, e in entries.items():
-        rep = e.get('representation', {})
-        is_void = isinstance(rep, dict) and rep.get('type') == 'void'
-        if is_void and e.get('address') is None:
-            needs_parent[name] = e
-        else:
-            # Clean up any residual internal markers
-            if '_is_void' in e:
-                del e['_is_void']
-            non_void_entries[name] = e
-
-    # If no top-level void registers exist, return the dict unchanged
-    if not needs_parent:
-        return entries
-
-    # Group the orphaned void registers by their triggeredByInterrupt IDs so
-    # that each interrupt group gets its own synthetic parent module.
-    by_int = {}
-    for name, e in needs_parent.items():
-        ints = tuple(e.get('triggeredByInterrupt', []))
-        by_int.setdefault(ints, {})[name] = e
-
-    for int_ids, void_children in by_int.items():
-        int_label = '_'.join(str(i) for i in int_ids) if int_ids else 'void'
-        parent_name = f'interrupt_{int_label}'
-        parent: dict[str, Any] = {
-            'address': {'channel': 0, 'offset': '0x0'},
-            'bytesPerElement': 4,
-        }
-        parent['children'] = void_children
-        non_void_entries[parent_name] = parent
-
-    return non_void_entries
 
 
 # -- 2D (multiplexed) register handling --------------------------------------
@@ -627,9 +569,7 @@ def _build_2d_descriptor(container_name: str, container: RegisterDescr, channels
             'offset': reg['address'] - container['address'],
             'bytesPerElement': reg['nBytes'],
         }
-        rep = _make_representation(reg)
-        if rep:
-            channel_entry['representation'] = rep
+        channel_entry['representation'] = _make_representation(reg)
         channel_entries[chan_name] = channel_entry
 
     descriptor: dict[str, Any] = dict(container)
@@ -659,8 +599,6 @@ def _build_tree(all_registers):
        ``_insert_into_tree`` (2D descriptors are inserted under their renamed
        register path).
     3. Serialise the tree into address-space entries via ``_serialize_tree``.
-    4. Post-process with ``_ensure_void_parents`` to catch orphaned void
-       interrupt registers.
     """
     # -- Step 1: extract 2D (multiplexed) containers -------------------------
     segment_pattern = re.compile(r'SEQUENCE_.*_\d+$')
@@ -697,10 +635,7 @@ def _build_tree(all_registers):
         components = _2d_register_components(descriptor['name'])
         _insert_into_tree(root, components, descriptor)
     # -- Step 4: serialise ----------------------------------------------------
-    entries = _serialize_tree(root)
-
-    # -- Step 5: void-parent fixup --------------------------------------------
-    return _ensure_void_parents(entries)
+    return _serialize_tree(root)
 
 
 def parse_map_file(filepath):
