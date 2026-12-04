@@ -9,6 +9,7 @@ registers that `Imp::parse` makes after the parse. `chimeratk-map-to-jmap` write
 values a converted map would otherwise resolve.
 
 Depends on: CR-020
+
 Baseline: b9c845c9b
 
 Status: DONE
@@ -83,7 +84,7 @@ follows.
 Aspect: documentation and tools. The format documentation and the conversion tool
 follow the rules above. The JSON schema lives in the `submodules/jmap-formatter`
 submodule, which is canonical, and states the superseded rules; updating it is
-deferred (DI-15).
+deferred.
 
 - R5: `doc/jmapFormat.dox` states every inheritance rule above, each rule in the
   section of the member it concerns.
@@ -326,8 +327,8 @@ sub-bullets.
       for an inherited one alike, which `fill` rejected until now; a module is not
       checked, so a selector it declares is not rejected on it.
   - Every message names the entry by `getPath()` and is a `logic_error`. The
-    `selectedBy` message names the gated register only; DI-16 records that the base
-    also named the entry that declared the selector.
+    `selectedBy` message names the gated register only, where the base also named
+    the entry that declared the selector.
 - `void addInfos(NumericAddressedRegisterCatalogue& catalogue, const std::string&
   name, const RegisterPath& parentName)` (modified): records `_fullPath` and the
   parent links, calls `validate()`, creates a register for `isRegister()` entries
@@ -489,8 +490,8 @@ so no helper is added and no existing call site is rewritten.
 `parseWithMapFormatVersion` stays as it is. No fixture is added or
 edited and no existing case of `testJsonMapFileParser.cpp` changes, so every case
 below is new. The other executables parse the same fixtures, so the change is
-re-run against them; DI-17 records that no case of theirs is examined for a value
-that follows from these rules.
+re-run against them; no case of theirs is examined for a value that follows
+from these rules.
 
 Each case's `Requirement:` line names the `R` bullets it covers, or `none` where it
 guards a base rule the change relocates, and its `Necessary:` line states why no
