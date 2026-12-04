@@ -51,9 +51,9 @@ The minimal register entry is stored under its name and needs only an \c address
 \endverbatim
 
 The \c address object has the following members:
-\li \c type - either \c "IO" (the default, an address on the I/O bus) or \c "DMA". A DMA address is typically used for bulk data acquisition registers.
-\li \c channel - the bus channel (bar) number, defaults to \c 0. For DMA addresses the channel is mapped to a device bar by adding an offset of 13, mirroring the convention of the old map file format in which DMA bars started at an offset of 13 (so a DMA channel of \c 0 corresponds to device bar 13).
-\li \c offset - the byte offset of the register inside the channel, given either as a plain decimal number or as a hexadecimal string.
+\li \c offset - the byte offset of the register inside the channel, given either as a plain decimal number or as a hexadecimal string. A present \c address must give it; a map that omits it is rejected.
+\li \c type - either \c "IO" (the default, an address on the I/O bus) or \c "DMA". A DMA address is typically used for bulk data acquisition registers. It may be omitted and is inherited, see \ref jmap_address_inheritance.
+\li \c channel - the bus channel (bar) number, defaults to \c 0. For DMA addresses the channel is mapped to a device bar by adding an offset of 13, mirroring the convention of the old map file format in which DMA bars started at an offset of 13 (so a DMA channel of \c 0 corresponds to device bar 13). It may be omitted and is inherited, see \ref jmap_address_inheritance.
 
 An \c address may also be omitted and inherited from a parent module; this is described together with modules in \ref jmap_modules.
 
@@ -74,6 +74,8 @@ Example:
 }
 \endverbatim
 
+An entry that gives no \c access inherits the \c access of its parent, together with the parent's \c triggeredByInterrupt. This holds wherever the entry takes its address from, an own \c address included. An own \c access suppresses the inheritance: the entry keeps its own access and inherits no interrupt. A register that resolves neither is read/write. Because the two are inherited together, an entry that gives both an own \c access and an own \c triggeredByInterrupt is rejected.
+
 \subsection jmap_elements Number of elements and bytes per element
 
 By default a register holds a single element of 4 bytes. A register holding more than one element is declared by giving the number of elements and the size of each element:
@@ -91,6 +93,8 @@ Example:
   }
 }
 \endverbatim
+
+An entry that omits its whole \c address and gives no \c channels inherits both values from its parent, and its own values override the inherited ones. Every other entry takes its own values, falling back to the defaults of \c 1 and \c 4. An own \c bytesPerElement also sets the element pitch from its own size; the pitch is never taken over from above. A \c bytesPerElement of \c 0 means not given, so it falls back as an omitted one.
 
 \subsection jmap_representation Representation
 
@@ -193,7 +197,7 @@ Example:
 
 \subsection jmap_simple_modules Modules
 
-A register/module in the \c addressSpace without an \c address is a module: it groups nested registers and modules below it by providing a \c children dictionary keyed by the children's names, and contributes its own name (its \c addressSpace / \c children key) to the hierarchical path of everything beneath it. A module is not a register and carries no data of its own. Example (from \c simpleJsonFile.jmap):
+A module is an entry that gives neither a \c representation nor an own \c address: it groups nested registers and modules below it by providing a \c children dictionary keyed by the children's names, and contributes its own name (its \c addressSpace / \c children key) to the hierarchical path of everything beneath it. A module is not a register and carries no data of its own. It stays a module even where an address exists above it, and its \c children resolve that address through it (see \ref jmap_address_inheritance). An entry that carries a \c representation always becomes a register, so a register that resolves no address is rejected. Example (from \c simpleJsonFile.jmap):
 \verbatim
 "addressSpace": {
   "APP": {
@@ -239,7 +243,7 @@ This yields the same registers \c APP/STATUS and \c APP.CONTROL as before, but i
 
 \subsection jmap_address_inheritance Address inheritance
 
-A child entry does not have to carry an address of its own: it inherits the address of the nearest ancestor that does. The inheritance works per field of the address entry, so e.g. only the \c type and \c channel may be inherited while the \c offset is overridden. Example (identical outcome to the last example above):
+A child entry does not have to carry an address of its own: it inherits the address of the nearest ancestor that does. The inheritance works per field of the address entry. An omitted \c address is inherited as a whole, the \c offset included. A present \c address gives its own \c offset, while \c type and \c channel may be omitted and are inherited from the parent. An own \c type drops the inherited \c channel, so an omitted \c channel is then \c 0, since a channel means something different per \c type; an own \c channel is kept, whatever the \c type resolves to. Only where no entry above gives an address do they default to \c "IO" and \c 0. Example (identical outcome to the last example above, the \c STATUS child resolving \c numberOfElements \c 2 from \c APP as well):
 \verbatim
 "addressSpace": {
   "APP": {
@@ -278,11 +282,11 @@ The \c interruptHandler top-level object describes interrupt controllers which a
 }
 \endverbatim
 
-The JSON schema distributed with this project (\c schemas/jmap.schema.json) is advisory only and meant for interactive validation in editors; it is not enforced by the parser.
+The JSON schema distributed with this project (\c submodules/jmap-formatter/jmap.schema.json) is advisory only and meant for interactive validation in editors; it is not enforced by the parser.
 
 Registers can be triggered by an interrupt. The \c "triggeredByInterrupt" field contains the full interrupt id, which is an array of all ids and sub-ids as described in the \c interruptHandler object. Such registers are always read-only, hence the \c "triggeredByInterrupt" field is mutually exclusive with the \c "access" field.
 
-Plain interrupts have a \c representation of type \c "void" and must not have an address. Example:
+Plain interrupts have a \c representation of type \c "void". Such an entry forbids an own \c address and takes no \c offset from its ancestry, so its children inherit no address from it. It may take its \c triggeredByInterrupt from above like any entry; where none resolves, it is a void register without an interrupt. A child of it that gives no \c access of its own is interrupt-driven on the id the void entry resolves. Example:
 \verbatim
 "addressSpace": {
   "PRIMARY_INTERRUPT_3": {
@@ -351,7 +355,7 @@ The \c ISR register must be a scalar register: one element, one channel and no \
 
 \subsection jmap_2d 2D multiplexed registers
 
-A register holding several channels of time-multiplexed samples is declared by giving a flat \c channels entry together with \c numberOfElements and \c pitch:
+A register holding several channels of time-multiplexed samples is declared by giving a flat \c channels entry together with \c numberOfElements and \c pitch. Such a register must give its own \c address; a map that omits it is rejected:
 \li \c numberOfElements - the number of samples (time slots) per channel.
 \li \c pitch - the number of bytes between two samples of the same channel.
 \li \c channels - the channels, given as a dictionary keyed by channel \c name. Each channel value has a byte \c offset relative to the register base address, a \c bytesPerElement and an optional \c representation. (Channel order in memory follows the \c offset, independent of the order of the dictionary keys.) An optional per-channel \c selectedBy selects a muxed channel (see \ref jmap_channel_selection).
@@ -454,10 +458,12 @@ Both alternatives map to the same address (\c 1246); they differ only in the sel
 \subsection jmap_double_buffering Double buffering
 
 A register that is fed by double-buffered DMA hardware is marked with a \c doubleBuffering object. It contains:
-\li \c secondaryBufferAddress - the address of the second (inactive) buffer, with the same members as a regular \c address.
+\li \c secondaryBufferAddress - mandatory; the address of the second (inactive) buffer. It gives only an \c offset, which lies on the same BAR as the register's own \c address. A \c type or \c channel on it is invalid.
 \li \c enableRegister - path of the register used to enable double buffering.
 \li \c readBufferRegister - path of the register reporting which buffer is currently active.
 \li \c index - the index of the buffer pair within the control registers.
+
+An entry may only give \c doubleBuffering when it is a register with a resolved address: an entry that is not a register (e.g. a module), or a void-typed register, is rejected.
 
 In addition to the main register, two read-only registers named \c NAME/BUF0 and \c NAME/BUF1 are created for the two buffers. Example:
 \verbatim
@@ -466,7 +472,7 @@ In addition to the main register, two read-only registers named \c NAME/BUF0 and
     "triggeredByInterrupt": [3, 0, 1],
     "address": { "type": "DMA", "offset": "0x40000" },
     "doubleBuffering": {
-      "secondaryBufferAddress": { "type": "DMA", "offset": "0x40200" },
+      "secondaryBufferAddress": { "offset": "0x40200" },
       "enableRegister": "DAQ.DOUBLE_BUF.ENA",
       "readBufferRegister": "DAQ.DOUBLE_BUF.INACTIVE_BUF_ID",
       "index": 0
