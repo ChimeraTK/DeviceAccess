@@ -806,11 +806,12 @@ namespace ChimeraTK::async {
 
     auto isrRegister = catalogue.getBackendRegister(isrPath);
 
-    // ISR must be a scalar register.
-    if(isrRegister.nElements != 1 || isrRegister.channels.size() != 1 || isrRegister.channels.front().bitOffset != 0 ||
-        isrRegister.channels.front().width != isrRegister.elementPitchBits) {
-      throw ChimeraTK::logic_error(std::format(
-          "INTC {} ISR register '{}' must be a scalar register without a channel layout", controllerID, isrPathStr));
+    // ISR must be a scalar register: one element and one channel starting at bit 0. The width of that channel is not
+    // compared with the element pitch, so a register declaring fewer bits than its element holds is accepted.
+    if(isrRegister.nElements != 1 || isrRegister.channels.size() != 1 || isrRegister.channels.front().bitOffset != 0) {
+      throw ChimeraTK::logic_error(
+          std::format("INTC {} ISR register '{}' must be a scalar register: one element, one channel starting at bit 0",
+              controllerID, isrPathStr));
     }
 
     // First pass: reject any register deeper than one level below ISR, so the no-deeper-levels rule holds
