@@ -67,6 +67,17 @@ static std::pair<ChimeraTK::NumericAddressedRegisterCatalogue, ChimeraTK::Metada
 BOOST_AUTO_TEST_SUITE(JsonMapFileParserTestSuite)
 
 /**********************************************************************************************************************/
+
+// Helper that writes a modified copy of simpleJsonFile.jmap to <outFile> and parses it, so the ISR derivation cases
+// are built by injecting the fault or the variant into the full map from code instead of keeping a set of
+// near-identical variant fixtures.
+static std::pair<ChimeraTK::NumericAddressedRegisterCatalogue, ChimeraTK::MetadataCatalogue> parseInjectedInterruptMap(
+    const std::string& outFile, const nlohmann::json& map) {
+  std::ofstream(outFile) << map.dump(2);
+  return ChimeraTK::MapFileParser::parse(outFile);
+}
+
+/**********************************************************************************************************************/
 /**********************************************************************************************************************/
 
 BOOST_AUTO_TEST_CASE(TestFileDoesNotExist) {
@@ -718,10 +729,26 @@ BOOST_AUTO_TEST_CASE(TestGoodMapFileParse) {
 
 // The 1-bit children of an INTC handler's <path>/ISR register derive interrupt registers carrying the handler id
 // followed by the child's bit position. The child keeps its path, address and bit position; only its access changes to
-// interrupt.
+// interrupt. The ISR itself declares fewer bits than its element word holds: the channel width is no part of the scalar
+// shape, so the map parses and the ISR becomes a bit range of its own address, rescanning like any shift-0 sub-word.
 BOOST_AUTO_TEST_CASE(TestDerivedInterruptRegistersFromIsr) {
-  auto [regs, metas] = ChimeraTK::MapFileParser::parse("simpleJsonFile.jmap");
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  map["addressSpace"]["DAQ"]["children"]["ISR"]["representation"] = {{"width", 4}};
+
+  std::string tmpFile = "isrSubWordWidth_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
   (void)metas;
+  std::remove(tmpFile.c_str());
+
+  // The sub-word ISR is reclassified as a bit range of its own address, and its channel keeps the declared width.
+  auto isr = regs.getBackendRegister("/DAQ/ISR");
+  BOOST_CHECK(isr.registerAccess != NumericAddressedRegisterInfo::Access::INTERRUPT);
+  BOOST_TEST(isr.isBitRange == true);
+  BOOST_TEST(isr.elementPitchBits == 4 * 8);
+  BOOST_REQUIRE(isr.channels.size() == 1);
+  BOOST_TEST(isr.channels[0].bitOffset == 0);
+  BOOST_TEST(isr.channels[0].width == 4);
 
   auto reg = regs.getBackendRegister("/DAQ/ISR/DAQ_READY");
   BOOST_TEST(reg.pathName == "/DAQ/ISR/DAQ_READY");
@@ -778,17 +805,6 @@ BOOST_AUTO_TEST_CASE(TestDerivedInterruptRegistersNestedSubhandler) {
   auto canonical = regs.getBackendRegister("!3:1:0");
   BOOST_CHECK(canonical.registerAccess == NumericAddressedRegisterInfo::Access::INTERRUPT);
   BOOST_TEST((canonical.interruptId == std::variant<std::vector<size_t>, std::string>(std::vector<size_t>{3, 1, 0})));
-}
-
-/**********************************************************************************************************************/
-
-// Helper that writes a modified copy of simpleJsonFile.jmap to <outFile> and parses it, so the negative derivation
-// cases below are built by injecting the fault into the full map from code instead of keeping a set of
-// near-identical variant fixtures.
-static std::pair<ChimeraTK::NumericAddressedRegisterCatalogue, ChimeraTK::MetadataCatalogue> parseInjectedInterruptMap(
-    const std::string& outFile, const nlohmann::json& map) {
-  std::ofstream(outFile) << map.dump(2);
-  return ChimeraTK::MapFileParser::parse(outFile);
 }
 
 /**********************************************************************************************************************/
@@ -906,8 +922,8 @@ BOOST_AUTO_TEST_CASE(TestIsrMultipleElements) {
 
 /**********************************************************************************************************************/
 
-// An ISR declared with a channels dictionary is rejected at parse time as well: even a single-channel dictionary is
-// not a scalar register, because the channel's width is its own width rather than the element pitch.
+// An ISR declared with a single-channel channels dictionary passes the scalar shape test, but the map is still
+// rejected: the 16-bit channel slice is not a 1-bit bit field of the ISR word, so it fails the ISR child rules.
 BOOST_AUTO_TEST_CASE(TestIsrWithChannels) {
   std::ifstream base("simpleJsonFile.jmap");
   nlohmann::json map = nlohmann::json::parse(base);
