@@ -656,7 +656,8 @@ BOOST_AUTO_TEST_CASE(TestGoodMapFileParse) {
     BOOST_REQUIRE(reg.channels.size() == 1);
     BOOST_TEST(reg.channels[0].bitOffset == 0);
     BOOST_CHECK(reg.channels[0].dataType == NumericAddressedRegisterInfo::Type::ASCII);
-    BOOST_TEST(reg.channels[0].width == 32);
+    // A string is one byte per character, whatever the element size, so its word is 8 bits.
+    BOOST_TEST(reg.channels[0].width == 8);
     BOOST_TEST(reg.channels[0].nFractionalBits == 0);
     BOOST_TEST(reg.channels[0].signedFlag == false);
     BOOST_TEST(reg.isBitRange == false);
@@ -2330,16 +2331,22 @@ BOOST_AUTO_TEST_CASE(TestGeometryInheritanceAndOwnSampleWidth) {
   BOOST_TEST(ownElementSize.nElements == 2);
   BOOST_TEST(ownElementSize.elementPitchBits == 16);
   BOOST_TEST(channelRawType(ownElementSize) == DataType("int16"));
+  BOOST_REQUIRE(ownElementSize.channels.size() == 1);
+  BOOST_TEST(ownElementSize.channels[0].width == 16);
 
   auto ownElementCount = regs.getBackendRegister("/BSP/PARENT/OWN_ELEMENT_COUNT");
   BOOST_TEST(ownElementCount.nElements == 3);
   BOOST_TEST(ownElementCount.elementPitchBits == 64);
   BOOST_TEST(channelRawType(ownElementCount) == DataType("int64"));
+  BOOST_REQUIRE(ownElementCount.channels.size() == 1);
+  BOOST_TEST(ownElementCount.channels[0].width == 64);
 
   auto zeroElementSize = regs.getBackendRegister("/BSP/PARENT/ZERO_ELEMENT_SIZE");
   BOOST_TEST(zeroElementSize.nElements == 2);
   BOOST_TEST(zeroElementSize.elementPitchBits == 64);
   BOOST_TEST(channelRawType(zeroElementSize) == DataType("int64"));
+  BOOST_REQUIRE(zeroElementSize.channels.size() == 1);
+  BOOST_TEST(zeroElementSize.channels[0].width == 64);
 }
 
 /**********************************************************************************************************************/
@@ -2570,6 +2577,93 @@ BOOST_AUTO_TEST_CASE(TestVoidEntryInheritsInterrupt) {
   BOOST_TEST((withoutId.registerAccess == NumericAddressedRegisterInfo::Access::READ_WRITE));
   BOOST_TEST(!withoutId.interruptId.has_value());
   BOOST_TEST(withoutId.nElements == 0);
+}
+
+/**********************************************************************************************************************/
+
+// A channel without a representation gets a fixed-point word of its own element size. Here that size is 2 bytes,
+// which differs both from the entry's 8-byte elements and from the 4-byte default, so only the channel's own
+// element width can yield the 16-bit word.
+BOOST_AUTO_TEST_CASE(TestChannelsEntryWithoutRepresentation) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  auto& daq = map["addressSpace"]["DAQ"]["children"];
+  daq["CHANNELS"] = {{"access", "RO"}, {"address", {{"offset", 0x200000}}}, {"numberOfElements", 4},
+      {"bytesPerElement", 8}, {"pitch", 8}, {"channels", {{"CH0", {{"offset", 0}, {"bytesPerElement", 2}}}}}};
+
+  std::string tmpFile = "channelsEntryWithoutRepresentation_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  // The 2D register keeps the entry's 8-byte element pitch, while the channel word is its own element width.
+  auto reg = regs.getBackendRegister("/DAQ/CHANNELS");
+  BOOST_TEST(reg.nElements == 4);
+  BOOST_TEST(reg.elementPitchBits == 8 * 8);
+  BOOST_REQUIRE(reg.channels.size() == 1);
+  BOOST_TEST(reg.channels[0].bitOffset == 0);
+  BOOST_CHECK(reg.channels[0].dataType == NumericAddressedRegisterInfo::Type::FIXED_POINT);
+  BOOST_TEST(reg.channels[0].width == 16);
+  BOOST_TEST(reg.channels[0].nFractionalBits == 0);
+  BOOST_TEST(reg.channels[0].signedFlag == false);
+
+  // The channel slice carries the same 16-bit word.
+  auto slice = regs.getBackendRegister("/DAQ/CHANNELS/CH0");
+  BOOST_TEST(slice.nElements == 4);
+  BOOST_TEST(slice.elementPitchBits == 8 * 8);
+  BOOST_TEST(slice.address == 0x200000);
+  BOOST_TEST(slice.channels.size() == 1); // for the debug printout if failing
+  BOOST_REQUIRE(slice.channels.size() == 1);
+  BOOST_TEST(slice.channels[0].bitOffset == 0);
+  BOOST_CHECK(slice.channels[0].dataType == NumericAddressedRegisterInfo::Type::FIXED_POINT);
+  BOOST_TEST(slice.channels[0].width == 16);
+}
+
+/**********************************************************************************************************************/
+
+// A register with an own address and no representation gets a fixed-point word of its element size. Here that
+// size is 8 bytes, so only the element width can yield the 64-bit word, not a fixed 32-bit default.
+BOOST_AUTO_TEST_CASE(TestRegisterWithoutRepresentation) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  map["addressSpace"]["BSP"]["children"]["WIDE"] = {
+      {"access", "RO"}, {"address", {{"offset", 0x300}}}, {"bytesPerElement", 8}};
+
+  std::string tmpFile = "registerWithoutRepresentation_" + std::to_string(getpid()) + ".jmap";
+  auto [regs, metas] = parseInjectedInterruptMap(tmpFile, map);
+  (void)metas;
+  std::remove(tmpFile.c_str());
+
+  auto reg = regs.getBackendRegister("/BSP/WIDE");
+  BOOST_TEST(reg.nElements == 1);
+  BOOST_TEST(reg.elementPitchBits == 8 * 8);
+  BOOST_TEST(reg.address == 0x300);
+  BOOST_REQUIRE(reg.channels.size() == 1);
+  BOOST_TEST(reg.channels[0].bitOffset == 0);
+  BOOST_CHECK(reg.channels[0].dataType == NumericAddressedRegisterInfo::Type::FIXED_POINT);
+  BOOST_TEST(reg.channels[0].width == 64);
+  BOOST_TEST(reg.channels[0].nFractionalBits == 0);
+  BOOST_TEST(reg.channels[0].signedFlag == false);
+}
+
+/**********************************************************************************************************************/
+
+// A string is always one byte per character, so an own width other than 8 on it is a map authoring error.
+BOOST_AUTO_TEST_CASE(TestStringWidthEntryRejected) {
+  std::ifstream base("simpleJsonFile.jmap");
+  nlohmann::json map = nlohmann::json::parse(base);
+  map["addressSpace"]["BSP"]["children"]["SOME_INFO"]["representation"] = {{"type", "string"}, {"width", 16}};
+
+  std::string tmpFile = "stringWidthEntryRejected_" + std::to_string(getpid()) + ".jmap";
+  try {
+    parseInjectedInterruptMap(tmpFile, map);
+    BOOST_ERROR("A string representation with a width other than 8 was not rejected.");
+  }
+  catch(const ChimeraTK::logic_error& e) {
+    // The message names the offending entry by its path.
+    BOOST_TEST(std::string(e.what()).find("/BSP/SOME_INFO") != std::string::npos);
+  }
+  std::remove(tmpFile.c_str());
 }
 
 /**********************************************************************************************************************/

@@ -263,15 +263,15 @@ def _make_representation(reg: RegisterDescr) -> dict[str, str | int | bool | lis
         return {'type': 'IEEE754', 'width': width}
 
     if reg_type == 'ASCII':
-        return {'type': 'string', 'width': width}
+        # A string always has width 8, whatever the element size.
+        return {'type': 'string'}
 
-    # Fixed-point default: 32-bit, unsigned, 0 fractional bits
+    # Fixed-point default: 32-bit, unsigned, 0 fractional bits. The width is always present, so the converted map
+    # keeps the classic word even where it differs from the element width; only the other fields are emitted where
+    # they deviate from their defaults.
     rep: dict[str, str | int | bool | list[int]]
-    rep = {'type': 'fixedPoint'}
+    rep = {'type': 'fixedPoint', 'width': width}
 
-    # Only emit fields that deviate from defaults
-    if width != 32:
-        rep['width'] = width
     if frac_bits != 0:
         rep['fractionalBits'] = frac_bits
     if signed_flag:
