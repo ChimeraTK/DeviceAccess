@@ -203,13 +203,23 @@ namespace ChimeraTK::detail {
     // Basic representation without sub elements
     struct Representation {
       CatalogueType type{CatalogueType::FIXED_POINT};
-      uint32_t width{32U};
+      // An omitted width is told from an own one by the optional; effectiveWidth() resolves it.
+      std::optional<uint32_t> width;
       int32_t fractionalBits{0};
       bool isSigned{false};
       uint32_t bitShift{0};
 
+      /// The word of the value in bits: the element width where no own width is given, an own width as given, and
+      /// 8 for a string, since a character is one byte whatever the element width.
+      [[nodiscard]] uint32_t effectiveWidth(size_t elementWidth) const {
+        if(type == CatalogueType::ASCII) {
+          return 8;
+        }
+        return width.value_or(elementWidth);
+      }
+
       void fill(NumericAddressedRegisterInfo& info, size_t offset, size_t bytesPerElem) const {
-        info.channels.emplace_back(8 * offset, type, width, fractionalBits,
+        info.channels.emplace_back(8 * offset, type, effectiveWidth(bytesPerElem * 8), fractionalBits,
             type != CatalogueType::IEEE754 ? isSigned : true, DataType("int" + std::to_string(bytesPerElem * 8)));
         info.channels.back().bitOffset += bitShift;
         if(bitShift != 0) {
@@ -335,6 +345,10 @@ namespace ChimeraTK::detail {
     /// is created. The schema forbids both, but the parser does not validate against it.
     void rejectEmptyTriggeredByInterrupt(const std::string& path) const;
 
+    /// Reject an own width other than 8 on a string representation. A character is one byte, so the map cannot state
+    /// any other width for it. 'context' names the entry or channel that carries the representation.
+    static void rejectStringWidth(const Representation& rep, const std::string& context);
+
     void fill(NumericAddressedRegisterInfo& info) const;
 
     // The channels, sorted by byte offset so that per-channel information (and thus the channel index of a
@@ -357,7 +371,7 @@ namespace ChimeraTK::detail {
     // the bit-field child slice creation.
     static NumericAddressedRegisterInfo::ChannelInfo makeChannelInfo(const Representation& rep, size_t wordBits,
         const std::optional<NumericAddressedRegisterInfo::SelectedBy>& selectedBy) {
-      return {rep.bitShift, rep.type, rep.width, rep.fractionalBits,
+      return {rep.bitShift, rep.type, rep.effectiveWidth(wordBits), rep.fractionalBits,
           rep.type != CatalogueType::IEEE754 ? rep.isSigned : true, DataType("int" + std::to_string(wordBits)),
           selectedBy};
     }
@@ -563,6 +577,15 @@ namespace ChimeraTK::detail {
       throw ChimeraTK::logic_error(
           "Register " + path + ": 'access' and 'triggeredByInterrupt' are mutually exclusive.");
     }
+    if(representation) {
+      rejectStringWidth(*representation, path);
+    }
+    for(const auto& [channelName, channel] : channels) {
+      rejectStringWidth(channel.representation, path + "/" + channelName);
+      for(const auto& [childName, child] : channel.children) {
+        rejectStringWidth(child.representation, path + "/" + channelName + "/" + childName);
+      }
+    }
     if(isRegister() && !isVoid() && !getAddress()) {
       throw ChimeraTK::logic_error("Address not set but representation given in register " + path);
     }
@@ -581,6 +604,12 @@ namespace ChimeraTK::detail {
         throw ChimeraTK::logic_error("Register " + path +
             ": 'selectedBy' may only be used on read-only registers (Access::READ_ONLY or Access::INTERRUPT).");
       }
+    }
+  }
+
+  void JsonAddressSpaceEntry::rejectStringWidth(const Representation& rep, const std::string& context) {
+    if(rep.type == CatalogueType::ASCII && rep.width && *rep.width != 8) {
+      throw ChimeraTK::logic_error("Register " + context + ": a string representation must have width 8.");
     }
   }
 
@@ -714,7 +743,8 @@ namespace ChimeraTK::detail {
         const auto& crep = child.representation;
         // A child that is not a proper bit range of the channel word is unsupported and is ignored, so newer
         // map files that use a not yet supported child feature still parse for the supported parts.
-        if((crep.bitShift == 0 && crep.width == wordBits) || (crep.bitShift + crep.width > wordBits)) {
+        if((crep.bitShift == 0 && crep.effectiveWidth(wordBits) == wordBits) ||
+            (crep.bitShift + crep.effectiveWidth(wordBits) > wordBits)) {
           continue;
         }
         RegisterPath childPath = slicePath / childName;

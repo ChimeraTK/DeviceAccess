@@ -100,12 +100,12 @@ An entry that omits its whole \c address and gives no \c channels inherits both 
 
 The \c representation object describes how the raw data is interpreted by the application layer. The following members and values are supported:
 \li \c type - one of \c "fixedPoint" (the default), \c "IEEE754" (single or double precision floating point, see below), \c "string" (an ASCII string) or \c "void" (used for pure interrupt sources, see \ref jmap_interrupts).
-\li \c width - the width of the value in bits. For \c fixedPoint it may be smaller than the element size, in which case the remaining bits are ignored. Default: \c 32
+\li \c width - the width of the value in bits. For \c fixedPoint it may be smaller than the element size, in which case the remaining bits are ignored. Default: the width of the element, in bits
 \li \c fractionalBits - the number of fractional bits of a \c fixedPoint value; may be negative to describe integer values with a scaling factor. Must be 0 unless type is \c fixedPoint. Default: \c 0
 \li \c isSigned - whether the value is interpreted as signed. Must be \c true for IEEE754 types. Default: \c false
 \li \c bitShift - the bit offset of the value within the element. Default: \c 0
 
-If the entire representation is omitted, it defaults to a 32-bit unsigned integer.
+If the entire representation is omitted, it defaults to an unsigned integer with the width of the element. A \c "string" representation always has a width of \c 8, since a character is one byte, whatever the element size; an own \c width other than \c 8 on it is rejected.
 
 A single-precision floating point register:
 \verbatim
