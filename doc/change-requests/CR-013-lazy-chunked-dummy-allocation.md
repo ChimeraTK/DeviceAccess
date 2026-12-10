@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTED (from DONE)
+Status: READY TO TEST (from DONE)
 
 ## Requirements
 
@@ -842,16 +842,16 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   of the home segment as a bare 4096 in the sum. A named constant next to
   `CHUNK_SEGMENT_SIZE` would be clearer, but the value is not wrong and the
   comment explains it.
-- DI-20 [IMPLEMENTED] Two includes became dead through the change and
-  clang-tidy-22 reports them as new misc-include-cleaner warnings:
-  `DummyRegisterAccessor.h` in backends/DummyBackend/src/DummyBackend.cc (its
-  only use, the out-of-line `DummyBackend::getRawAccessor`, moved into the
-  header) and `Utilities.h` in backends/SharedDummy/src/SharedMemoryManager.cc
-  (the removed `Utilities::createShmName` was its only use). The no-warnings
-  policy forbids new linter warnings. Remove both; DummyBackend.cc then needs
-  `#include "DummyBackend.h"`, since it only got the class header through the
-  accessor header.
-- DI-21 [IMPLEMENTED] clang-tidy-22 reports
+- DI-20 [DONE] Two includes became dead through the change and clang-tidy-22
+  reports them as new misc-include-cleaner warnings: `DummyRegisterAccessor.h`
+  in backends/DummyBackend/src/DummyBackend.cc (its only use, the out-of-line
+  `DummyBackend::getRawAccessor`, moved into the header) and `Utilities.h` in
+  backends/SharedDummy/src/SharedMemoryManager.cc (the removed
+  `Utilities::createShmName` was its only use). The no-warnings policy forbids
+  new linter warnings. Remove both; DummyBackend.cc then needs `#include
+  "DummyBackend.h"`, since it only got the class header through the accessor
+  header.
+- DI-21 [DONE] clang-tidy-22 reports
   readability-convert-member-functions-to-static for
   `SharedMemoryManager::getRequiredMemoryWithOverhead` in
   backends/SharedDummy/src/SharedMemoryManager.cc. Since the bar sizes went
