@@ -351,9 +351,12 @@ backends/SharedDummy/src/SharedMemoryManager.cc (modified)
     boost `interprocess_exception` which would reach the `std::terminate()`
     handler and kill an unrelated healthy process on exit.
 - `reInitMemory()` (changed)
-  - Now `removeAllChunks()`: crash recovery walks the chain and resets or
-    removes the chunk segments, instead of `listNamedElements()`, which only
-    ever saw the home segment.
+  - Now `removeAllChunks()`: crash recovery walks the chain and removes the
+    chunk segments, instead of `listNamedElements()`, which only ever saw the
+    home segment.
+  - It no longer destroys the interrupt storage: the surviving pid-based cleanup
+    (`cleanupShm(segment, pidSet)`, run directly after recovery) already drops
+    the entries of the dead processes, so the removal is redundant.
   - In recovery a dangling link is skipped for the same reason: the exception
     would escape the `SharedMemoryManager` constructor, so a later reopen after
     the crash would fail with a confusing error.
@@ -375,6 +378,10 @@ backends/SharedDummy/src/SharedMemoryManager.cc (modified)
   `listNamedElements()` (removed)
 - `InterruptDispatcherInterface::cleanupShm(managed_shared_memory&)` (removed)
   - The single-argument overload; the overload taking the `PidSet` stays.
+  - Accepted consequence: the `lock_exception` recovery path of the
+    SharedDummyBackend constructor removes the home segment and the interprocess
+    mutex by base name, so the chunk segments of that instance stay behind,
+    unreachable because their chain went with the home segment.
 
 ### proxies::RawConverterCapsule (modified)
 
@@ -641,6 +648,9 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
     - Exercises the public API (ordinary accessors) instead of the backdoor
       accessor against itself; the element reads, writes and inc/dec assertions
       it already made stay.
+  - Size queries (unchanged)
+    - The accessors' `getNumberOfElements()` keeps reporting the element count
+      of the map file, in particular for a register with more than one element.
   - testMuxedRegisterAccessor (adapted)
     - Holds the buffer lock around the backdoor element accesses, taken through
       an accessor of the same backend since
@@ -648,8 +658,10 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
 - tests/executables_src/testSharedDummyBackend.cpp (modified)
   - testHugeAddressSpaceMaterialisesOnlyTouchedChunks
     - A temporary `.jmap` file with the mandatory members (`mapFormatVersion`,
-      `addressSpace`, `interruptHandler`, `metadata`) declares a 1000 TB
-      register; opening it and accessing only the first and the last few bytes
+      `addressSpace`, `interruptHandler`, `metadata`) places its register at a
+      1000 TB byte offset (the element count is 32-bit, so the address space
+      comes from the offset); opening it and accessing only the first and the
+      last few bytes
       works, exactly two chunk segments exist, and nothing is left behind after
       the last process leaves. Full reservation would exhaust any shared
       memory, so succeeding proves lazy materialisation. Covers the map file
@@ -688,6 +700,9 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
     - The module-level `shmName` comes from
       `SharedDummyBackend::getSharedMemoryName` instead of the removed
       `Utilities::createShmName`.
+  - testVerifyMemoryDeleted, testVerifyCleanup (adapted)
+    - They assert the absence of the derived chunk segments as well, so the pid
+      management script still detects a chunk leaked by a killed process.
 - tests/unitTestsNotUnderCtest/testSharedDummyBackendUnifiedExt.cpp (modified)
   - Name derivation (adapted)
     - Same replacement of `Utilities::createShmName`.
