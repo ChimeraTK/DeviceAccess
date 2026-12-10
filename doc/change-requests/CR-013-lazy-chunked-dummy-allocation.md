@@ -11,40 +11,47 @@ Status: PLANNED (from DONE)
 
 ## Requirements
 
+A bar is an address space of the backends, numbered by the map file. A chunk is
+materialised once its storage exists. Nothing outside the chunk arithmetic
+depends on the concrete chunk size, the tests included.
+
 - Each bar's address space is no longer fully allocated at construction
   (DummyBackend) resp. first open (SharedDummyBackend), but lazily in chunks.
-- The chunk size is a `constexpr size_t` constant; no other code assumes its
-  value.
 - The `bar` and `address` parameters of `read`/`write` keep their meaning;
   transfers are stitched transparently across chunk boundaries.
-- Reading a never-allocated chunk yields zeros.
+- Reading a never-allocated chunk yields zeros; a read materialises the chunks
+  it touches.
 - Any address of any bar is valid, whether the map file defines it or not; no
   restriction bounds the range a bar may cover.
-- SharedDummyBackend keeps one small home segment plus one shared-memory object
-  per materialised chunk, created on demand, instead of reserving the full map
-  address space in a single segment.
-- The materialised chunks are tracked by a chain, so they can be reset and
-  removed without bounding their number.
+- SharedDummyBackend keeps one small home segment (the existing per-instance
+  segment) plus one shared-memory object per materialised chunk, created on
+  demand, instead of reserving the full map address space in a single segment.
+- The materialised chunks are tracked by a chain of segment names, so they can
+  be reset and removed without bounding their number.
 - Processes running incompatible library versions must never share a segment.
   The layout version is part of every segment name, so an incompatible version
   derives a different name and cannot attach, in either direction.
 - A map file with changed content under the same name must not crash or raise
   confusing errors, even when a bar size has grown.
-- The internal storage type of the bar contents is `std::byte`.
+- The bar contents are stored byte-based (`std::byte`), so an element's bytes
+  can be accessed directly.
 - The backdoor accessors no longer expose references or pointers into the
   internal buffers. They return value-semantic proxies which handle the chunk
   discontinuities and support arbitrary byte-aligned registers (multi-byte
   access via `memcpy`).
+- The size queries of the backdoor accessors keep reporting the number of
+  elements the map file defines; addresses beyond that stay valid.
 - The locking contract of the backdoor accessors stays as it is: the accessors
   take no lock, the caller holds the buffer lock and may perform many accesses
-  under one lock. `getBufferLock()` stays available and undeprecated on
+  under one lock. `getBufferLock()` stays available and is not deprecated on
   `DummyRegisterAccessor` and `DummyRegisterRawAccessor`.
-- `DummyBackend` keeps a deprecated, protected compatibility shim for legacy
+- `DummyBackend` gains a deprecated, protected compatibility shim for legacy
   downstream code which indexes the internal bar contents as
   `_barContents[bar][wordIndex]`, so such code keeps compiling with a
   deprecation warning. The chunk map is renamed `_barChunks`.
-- Read-only registers from the map file are still rejected on write, but
-  enforcement stays entirely in the accessor layer.
+- Read-only registers from the map file are still rejected on write, by the
+  accessor created from the map file (a `logic_error`), not by `DummyBackend`.
+  The backend-level read-only members are removed.
 - The SharedDummyBackend interrupt storage keeps its current bounded layout and
   is not chunked.
 
@@ -58,16 +65,19 @@ src/DummyBackendBase.cc (modified)
 - `static constexpr size_t CHUNK_SIZE` (new)
   - 1 MiB. It is the size of every materialised chunk and of every chunk
     vector, and drives all chunk-index arithmetic.
+  - Public, so the tests can build addresses relative to it without knowing its
+    value.
   - Chunks are always exactly this big, independently of the map file content.
-    A process joining a segment created with a different map content therefore
-    cannot index out of range, and stale chunks of a formerly larger map stay
-    unused.
+    Chunk indices depend only on the byte offset, and an existing chunk is
+    always full size. A process joining a segment created with a different map
+    content therefore cannot index out of range, and stale chunks of a formerly
+    larger map stay unused.
 - `using TransferCallback = std::function<void(size_t, std::byte*, size_t)>`
   (new)
   - Signature of the callback which copies one chunk's part of a transfer.
-  - Arguments: byte count in this chunk, chunk pointer at the transfer
-    position, cumulative byte count already transferred (i.e. the position in
-    the caller's buffer).
+  - Arguments: bytes of this chunk to transfer, a pointer into that chunk already
+    advanced to the transfer start, and the offset into the caller's buffer
+    already written or read.
 - `static void transferChunked(uint64_t bar, uint64_t byteOffset,
   size_t sizeInBytes, const std::function<std::byte*(uint64_t, uint64_t)>&
   getChunk, const TransferCallback& transfer)` (new)
@@ -79,11 +89,13 @@ src/DummyBackendBase.cc (modified)
   - Static, so it needs no backend instance and `DummyBackendBase` stays free
     of the boost-interprocess types. The storage method comes in as the
     `getChunk` callback.
-  - Takes no lock; the caller holds the backend's storage lock.
+  - Takes no lock; the caller holds the backend's storage lock: the backend
+    `mutex` of `DummyBackend`, the interprocess mutex of
+    `SharedDummyBackend`.
   - Used by `DummyBackend::read`/`write`/`writeRegisterWithoutCallback`,
     `SharedDummyBackend::read`/`write` and the backdoor accessors.
-  - Part of the installed `DummyBackendBase` API; its removal is an accepted
-    API break for downstream subclasses.
+  - Public, so it becomes part of the installed `DummyBackendBase` API.
+    Removing it later is an accepted API break for downstream subclasses.
 - `getBarSizesInBytesFromRegisterMapping()` (removed)
   - Removed together with the up-front sizing of every bar.
   - It carried the only construction-time `elementPitchBits % 8` check at
@@ -98,24 +110,31 @@ backends/DummyBackend/src/DummyBackend.cc (modified)
 - `_barChunks` (new, protected)
   - `std::map<std::pair<uint64_t,uint64_t>, std::vector<std::byte>>`, keyed by
     `(bar, chunkIndex)`; each value is `CHUNK_SIZE` big and zero-initialised.
-  - The name `_barContents` is freed for the compatibility shim.
+  - Protected, like the historical member. `_barContents` now names the
+    compatibility shim member (see `DummyBackend::BarContentsCompat`).
 - `std::byte* getChunk(uint64_t bar, uint64_t chunkIndex)` (new)
   - Returns the chunk, creating it zero-initialised on first access.
   - The only method which touches `_barChunks`; not virtual, it is passed to
     the transfer helper as the callback.
 - `uint64_t getBarSizeInBytes(uint64_t bar) const` (new)
   - Size of a bar as far as the map file defines it.
-  - Only used to report the number of words through the deprecated shim; every
+  - It feeds the deprecated shim's element count and the adapted tests; every
     bar is addressable beyond this size.
 - `read`, `write`, `writeRegisterWithoutCallback` (changed)
   - Go through `transferChunked`, under `DummyBackend::mutex` as before.
-  - A read materialises the touched chunks as well.
-  - `write` no longer skips read-only addresses, and `TRY_REGISTER_ACCESS` is
-    not used, so its `out_of_range` handling becomes dead.
+  - A read materialises the touched chunks as well, since both directions go
+    through `getChunk`.
+  - `write` no longer skips read-only addresses, and neither method uses
+    `TRY_REGISTER_ACCESS`, so its `std::out_of_range` handling is unreachable
+    and the macro is removed.
 - `_readOnlyAddresses`, `setReadOnly` (both overloads), `isReadOnly` (removed)
-  - Read-only enforcement moves to the accessor layer.
-  - A read-only write through the normal Device interface never reaches the
-    backend, so the backend-level skip was dead in practice.
+  - Read-only enforcement moves to the accessor layer: the accessor created
+    from a map file with a read-only register throws `logic_error` on write, so
+    a write through the normal Device interface never reaches the backend.
+  - The programmatic `setReadOnly` restriction is dropped with it; the removed
+    members were protected, so this is an accepted source break for downstream
+    subclasses. A subclass which wants a read-only address enforces it in its
+    own accessor path.
   - Accepted consequence: a direct `DummyBackend::write` to a read-only mapped
     address now succeeds.
 - `resizeBarContents()` (removed)
@@ -131,10 +150,17 @@ backends/DummyBackend/src/DummyBackend.cc (modified)
     register_name)`.
   - A non-default raw type is obtainable through it, `int32_t` stays the
     default.
+- `[[deprecated]] BarContentsCompat _barContents` (new, protected)
+  - The member declaration itself, in `DummyBackend.h`. It is protected, as the
+    historical member was, so legacy subclasses inherit it.
 - `getWholeBarRawAccessor(uint64_t bar)` (new)
   - Builds the register-less raw accessor of a whole bar for the shim.
-  - Holds a non-owning `shared_ptr` to the backend, which outlives the
-    accessor.
+  - Holds the backend in a `shared_ptr` with a no-op deleter: the backend owns
+    the storage and outlives the accessor, so no ownership is shared.
+- Friendship (changed)
+  - `DummyRegisterRawAccessor` becomes a friend template, and
+    `proxies::RawByteAccess` is friended, so the proxies reach `getChunk`
+    without making it public.
 - Class and `closeImpl` documentation (changed)
   - The read-only wording is dropped; read-only is enforced at the accessor
     layer.
@@ -148,19 +174,23 @@ backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
 - `auto operator[](uint64_t bar) const` (new, deprecated)
   - Hands out the `DummyRegisterRawAccessor<int32_t>` of the entire bar, so
     `_barContents[bar][wordIndex]` keeps compiling.
-  - Defined out of line in `DummyRegisterAccessor.h`, after the accessor type
-    is complete, so the type can stay incomplete in the `DummyBackend` class
-    definition.
+  - Defined out of line in `DummyRegisterAccessor.h`, after the raw accessor is
+    complete, so the type can stay incomplete in the `DummyBackend` class
+    definition. A translation unit which uses the shim must include that header,
+    not only `DummyBackend.h`.
   - The accessor is built register-lessly: element pitch 32 bit, byte offset 0,
-    word count from `getBarSizeInBytes`. `[wordIndex]` therefore selects the
-    `int32_t` word at byte offset `wordIndex * sizeof(int32_t)`, reproducing
-    the historical word-based layout of the former
-    `std::map<uint64_t, std::vector<int32_t>>`.
+    word count `getBarSizeInBytes(bar) / sizeof(int32_t)` (rounded down).
+    `[wordIndex]` therefore selects the `int32_t` word at byte offset
+    `wordIndex * sizeof(int32_t)`, reproducing the historical word-based layout
+    of the former `std::map<uint64_t, std::vector<int32_t>>`.
+  - The word count is the only map-derived value here and appears solely in
+    `getNumberOfElements()`.
   - Value-semantic like the other backdoor accessors: an element access
     materialises chunks through the transfer helper and copies exactly the
     element's bytes, so the access stays byte-granular.
-  - Takes no lock, so legacy code holds the buffer lock around it, as it did
-    before.
+  - Takes no lock, like the other backdoor accessors, so legacy code must hold
+    the buffer lock around it. The accessor the shim hands out provides
+    `getBufferLock()`, so legacy code can take that lock from it.
   - Bounds-checks nothing: any bar and any word index are valid, consistent
     with the "any address is valid" rule.
 - Deprecation
@@ -185,7 +215,9 @@ backends/SharedDummy/src/SharedDummyBackend.cc (modified)
   - `ShmemAllocator` stays the `int32_t` allocator of the `PidSet`;
     `SharedMemoryVector` is removed.
 - `static constexpr unsigned SHARED_MEMORY_LAYOUT_VERSION = 2` (new)
-  - Part of every segment name; bumped on every shared-memory layout change.
+  - Part of every segment name; bumped on every shared-memory layout change,
+    including a change of `CHUNK_SIZE` and of a struct stored in a home or
+    chunk segment.
 - `static std::string getSharedMemoryName(size_t instanceIdHash,
   const std::string& mapFileName, const std::string& userName)` (new, public)
   - Builds the base name from the instance-id hash, the hash of the absolute
@@ -202,6 +234,10 @@ backends/SharedDummy/src/SharedDummyBackend.cc (modified)
 - `std::byte* getChunk(uint64_t bar, uint64_t chunkIndex)` (new, private)
   - Asks the manager for the chunk, caches the pointer in `_barChunks` and
     returns its bytes. Requires the interprocess mutex.
+- Backdoor accessors (unchanged)
+  - None on this backend; they exist only on `DummyBackend` and take a
+    `DummyBackend&`. All materialisation of a SharedDummyBackend goes through
+    its own `read`/`write` under the interprocess mutex.
 - `setupBarContents()` (changed)
   - Only clears the per-process `_barChunks` under the interprocess mutex.
   - It no longer creates bar vectors and no longer throws `logic_error` on
@@ -229,6 +265,14 @@ backends/SharedDummy/src/SharedDummyBackend.cc (modified)
     big, zero-initialised vector named `SHARED_MEMORY_CHUNK_VECTOR_NAME`.
   - There is no per-chunk refcount and no upper bound on the number of chunks;
     `/dev/shm` capacity bounds the touched working set, not the map size.
+  - The name arrays hold 512 characters. A derived chunk name must fit: a
+    truncated name would link to a segment which never existed.
+  - Accepted consequence: a layout version bump leaves the segments of the
+    previous version behind, since nothing but their own processes removes
+    them.
+- `getInfoOnMemory()` (unchanged, reinterpreted)
+  - It still reports size and free memory of the home segment, not of the
+    chunks.
 
 ### SharedDummyBackend::SharedMemoryManager (modified)
 
@@ -249,6 +293,9 @@ backends/SharedDummy/src/SharedMemoryManager.cc (modified)
     for as long as the process uses them.
   - Chunks are never relocated or remapped once created, so cached
     `SharedMemoryByteVector*` pointers stay valid.
+  - Segments are removed only when the manager runs recovery in its constructor
+    or is destroyed, and `setupBarContents()` clears the backend's pointer cache
+    on every open, so no cached pointer outlives its mapping.
 - `std::string getChunkSegmentName(uint64_t bar, uint64_t chunkIndex) const`
   (new)
 - `static bool chunkSegmentExists(const std::string&)` (new)
@@ -313,7 +360,8 @@ backends/SharedDummy/src/SharedMemoryManager.cc (modified)
 - `getRequiredMemoryWithOverhead()` (changed)
   - The home segment holds only the pid set, the chunk-list anchors and the
     unchanged interrupt storage (`ShmForSems`), plus their allocator overhead.
-  - Its size is a fixed 4 KiB base allowance plus the sizes of these, and
+  - Its size is a fixed base allowance plus `sizeof(ShmForSems)`,
+    `sizeof(SharedMemoryChunkList)`, `sizeof(PidSet)` and the pid array, and
     independent of the map file.
 - Destructor (changed)
   - When the last process leaves, under the mutex: `removeAllChunks()`, then
@@ -341,7 +389,7 @@ backends/DummyBackend/src/DummyRegisterAccessor.cc (modified)
 
 ### proxies::RawByteAccess (new)
 
-Location: backends/DummyBackend/include/DummyRegisterAccessor.h (new)
+Location: backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
 
 - Holds `(DummyBackend*, bar, byteOffset)` instead of a buffer pointer, and
   performs an element's byte read/write through the transfer helper.
@@ -385,14 +433,17 @@ Location: backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
     `address + index * (elementPitchBits / 8)`.
   - Asserts `elementPitchBits % 8 == 0`; sub-byte pitches remain unsupported.
 - Constructor (changed)
-  - Initialises the inherited proxy base from `(dev, bar, address)` with
-    `_nbytes = rawSize()`, so the inherited element operators keep working, and
-    owns the converter capsule.
+  - The inherited proxy base is constructed with a placeholder byte access and
+    then given its converter capsule, `_nbytes = rawSize()` and the real byte
+    access in the constructor body: the base is constructed before the member
+    holding the capsule, so `rawSize()` is not available in the initialiser
+    list.
 - `setWriteCallback` (changed)
   - Passes `bar` and `address` uncast, without the former `uint8_t` and
-    `uint32_t` truncation, so slabs above 4 GiB are not truncated.
-- `getBufferLock()` (kept, undeprecated)
-  - Returns `std::unique_lock<std::mutex>` on `DummyBackend::mutex`.
+    `uint32_t` truncation, so addresses above 4 GiB are not truncated.
+- `getBufferLock()` (kept)
+  - It stays as it is: it returns `std::unique_lock<std::mutex>` on
+    `DummyBackend::mutex` and is not deprecated.
   - The caller holds it around every backdoor element access and releases it as
     soon as possible, since it blocks all other functionality of the backend.
     Holding it lets a caller perform many accesses under one lock instead of
@@ -407,7 +458,8 @@ Location: backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
 
 - `_offsets`, `_nbytes`, `_pitch` (changed)
   - 64-bit. `_nbytes` comes from the capsule's `rawSize()` instead of
-    `(width - 1) / 8 + 1`.
+    `(width - 1) / 8 + 1`; the capsule is made for the channel's raw type, so
+    both agree on the channel width.
 - `operator[](unsigned int sequence)` (changed)
   - Builds a `DummyRegisterSequence` from the sequence's byte offset instead of
     a `int32_t*` into the internal buffer.
@@ -416,7 +468,7 @@ Location: backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
 
 ### DummyRegisterRawElement (new)
 
-Location: backends/DummyBackend/include/DummyRegisterAccessor.h (new)
+Location: backends/DummyBackend/include/DummyRegisterAccessor.h (modified)
 
 - Value-semantic element proxy holding
   `(boost::shared_ptr<DummyBackend>, bar, byteOffset)`.
@@ -455,7 +507,7 @@ backends/DummyBackend/include/DummyBackend.h (modified)
     member initialiser, so such a member must name
     `DummyRegisterRawAccessor<int32_t>` explicitly. This is part of the test
     adaptation; the guide still serves ordinary variable declarations.
-- `getBufferLock()` (kept, undeprecated), same contract as on
+- `getBufferLock()` (kept), not deprecated, same contract as on
   `DummyRegisterAccessor`.
 - `std::bit_cast` needs an explicit conversion to `RawType` first, because it
   deduces the argument type and no implicit conversion applies to the
@@ -479,9 +531,11 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   construction cost, chunking both keeps them in sync and avoids supporting two
   storage models in the shared transfer helper and the backdoor accessors.
 - Reserve the full map address space in the shared segment, or key the segment
-  name by a map content hash: rejected, the shared memory filesystem (e.g. a
+  name by a map content hash: rejected. The shared memory filesystem (e.g. a
   64 MiB `/dev/shm` in containers) is often too small and creating the segment
-  would be slow.
+  would be slow. A content hash would additionally split processes which only
+  differ in a comment of the map file, and a mismatch diagnostic is not part of
+  this change.
 - Grow a single shared segment on demand via `managed_shared_memory::grow`:
   rejected, Boost.Interprocess only offers off-line growing (every process must
   unmap first) and it remaps the segment, invalidating the raw pointers which
@@ -505,6 +559,10 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
 ## Test plan
 
 - tests/executables_src/testDummyBackend.cpp (modified)
+  - Chunk counts are observed through the `TestableDummyBackend` subclass,
+    which exposes `_barChunks`, and addresses are built from the public
+    `DummyBackendBase::CHUNK_SIZE`, so the tests depend on neither the concrete
+    chunk size nor the container type.
   - testChunkedWriteReadAcrossChunkBoundary
     - A transfer straddling a chunk boundary reads back correctly, only the two
       touched chunks exist, and the bytes before and after the written range
@@ -529,18 +587,27 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
       any bar and word index. Covers `BarContentsCompat` and the inherited
       protected access.
   - testChunkedTransferSizeMustBeMultipleOfWordSize
-    - The word-size check of `read`/`write` is unchanged.
+    - `read` and `write` still reject a transfer size which is not a multiple
+      of the word size with `logic_error`, and materialise no chunk. Covers the
+      remaining size check after `TRY_REGISTER_ACCESS` was dropped.
   - testReadWriteSingleWordRegister, testReadWriteMultiWordRegister,
     testWriteCallbackFunctions
-    - Adapted: the assertions observe lazily materialised content instead of
-      full bar allocation, and the tests hold the buffer lock around backdoor
-      element accesses.
+    - Adapted: the address and size previously derived from the bar length now
+      come from the map file entry, and the assertions observe lazily
+      materialised content. The former `logic_error` expectations for a
+      transfer at or beyond the map-defined bar end are dropped, because any
+      address is valid now.
+  - testOpenClose, testFinalClosing
+    - Adapted: they assert that chunks were materialised instead of inspecting
+      the former per-bar map, and drop the `_readOnlyAddresses` assertion.
   - testIsWriteRangeOverlap
     - Adapted to the pure overlap semantics; the read-only cases go away with
       the removed members.
   - testReadOnly (removed)
     - The dummy backend no longer has a read-only feature, so the test goes
-      together with `setReadOnly`, `_readOnlyAddresses` and `isReadOnly`.
+      with `setReadOnly`, `_readOnlyAddresses` and `isReadOnly`. The property it
+      checked, that the backend-level restriction blocks a write, is
+      deliberately dropped together with the feature.
     - Read-only enforcement from the map file stays covered by
       testWriteToReadOnlyRegister, which writes through the Device interface and
       expects the accessor-layer `logic_error`.
@@ -548,11 +615,13 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   - testChunkedBackdoorByteAlignedRegister
     - A register at an odd byte offset with a non-32-bit pitch is read and
       written correctly, and a word just after the register stays untouched.
-      Covers the byte-granular element access of `DummyRegisterAccessor` and
+      The register comes from a temporary map file the test writes. Covers the
+      byte-granular element access of `DummyRegisterAccessor` and
       `RawByteAccess`.
   - testChunkedBackdoorRegisterSpanningChunkBoundary
     - A register straddling a chunk boundary works through the backdoor
-      accessor. Covers the chunk discontinuity in the accessor path.
+      accessor, with the address built relative to `CHUNK_SIZE`. Covers the
+      chunk discontinuity in the accessor path.
   - testChunkedBackdoorRawAccessorValueSemantics
     - The raw accessor compiles and updates the memory for the
       compound-assignment operators, inc/dec, `&`, `~` and the conversion to
@@ -570,19 +639,21 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
       locking contract.
   - testRegisterAccessor (rewritten)
     - Exercises the public API (ordinary accessors) instead of the backdoor
-      accessor against itself.
+      accessor against itself; the element reads, writes and inc/dec assertions
+      it already made stay.
   - testMuxedRegisterAccessor (adapted)
     - Holds the buffer lock around the backdoor element accesses, taken through
       an accessor of the same backend since
       `DummyMultiplexedRegisterAccessor` has none.
 - tests/executables_src/testSharedDummyBackend.cpp (modified)
   - testHugeAddressSpaceMaterialisesOnlyTouchedChunks
-    - A minimal jmap file written to a temporary file declares a 1000 TB
+    - A temporary `.jmap` file with the mandatory members (`mapFormatVersion`,
+      `addressSpace`, `interruptHandler`, `metadata`) declares a 1000 TB
       register; opening it and accessing only the first and the last few bytes
       works, exactly two chunk segments exist, and nothing is left behind after
       the last process leaves. Full reservation would exhaust any shared
-      memory, so succeeding proves lazy materialisation. Covers `CHUNK_SIZE`
-      independence of the map file and `getRequiredMemoryWithOverhead`.
+      memory, so succeeding proves lazy materialisation. Covers the map file
+      independence of the chunk size and `getRequiredMemoryWithOverhead`.
   - testChainCleanupRemovesAllChunks
     - Five chunks across three bars, materialised interleaved so the chain is
       not sorted, are all removed when the last process leaves. Covers
@@ -592,28 +663,31 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
       segment behind after close, because the last process leaving removes
       every segment.
   - testWriteBeyondMapDefinedSize
-    - Writing beyond the map-defined size materialises chunks on demand and
-      reads them back. Covers the "any address is valid" rule in the shared
-      backend.
+    - A read beyond the map-defined size yields zeros, and a write there
+      materialises chunks on demand and reads back. Covers lazy creation and
+      zero initialisation on the shared path.
   - testJoinSegmentWithIncreasedBarSizes
-    - A forked process rewrites the map file under the same name with increased
-      bar sizes and joins the existing segment; it reads the first process's
-      value, writes into the increased range and does not crash. Covers map
-      file independence and the shared-chunk sharing between processes.
+    - A forked process rewrites the same temporary map file under the same name
+      with increased bar sizes and joins the existing segment; it reads the
+      first process's value, writes into the increased range and does not
+      crash. Covers map file independence and the shared-chunk sharing between
+      processes.
   - testDanglingChainLinkIsToleratedOnCleanup
     - After a successor segment is removed behind the backend's back, close
       tolerates the dangling link, removes the still-existing chunk and leaves
       nothing behind. Covers the skip in `removeAllChunks`.
 - tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp (modified)
   - testLayoutVersionPartOfSegmentName
-    - The segment name ends in `_v<SHARED_MEMORY_LAYOUT_VERSION>`, and a process
-      of another layout version derives a different name, so it cannot attach.
-      Covers `getSharedMemoryName` and the versioning requirement.
+    - The segment name is the unversioned base plus `_v` and
+      `SHARED_MEMORY_LAYOUT_VERSION`, and the name of a process with the next
+      layout version differs from it. Covers `getSharedMemoryName` and the
+      requirement that incompatible versions cannot attach. The executable is
+      not registered with ctest; `tests/scripts/testSharedDummyBackendPidManagement.sh`
+      runs its named cases.
   - Name derivation (adapted)
     - The module-level `shmName` comes from
       `SharedDummyBackend::getSharedMemoryName` instead of the removed
-      `Utilities::createShmName`. `tests/scripts/testSharedDummyBackendPidManagement.sh`
-      runs this executable and needs no change.
+      `Utilities::createShmName`.
 - tests/unitTestsNotUnderCtest/testSharedDummyBackendUnifiedExt.cpp (modified)
   - Name derivation (adapted)
     - Same replacement of `Utilities::createShmName`.
@@ -626,20 +700,20 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
       assertion that equivalent map file spellings yield the same name stays.
 - tests/executables_src/testLMapBackendUnified.cpp (modified)
   - OneDRegisterDescriptorBase (adapted)
-    - Holds the buffer lock explicitly around the backdoor element accesses,
-      with a comment naming the lock-order reason.
+    - The comment on the existing explicit buffer lock is reworded to the new
+      contract; the lock itself was already held at the baseline.
 - tests/executables_src/testNumericAddressedBackendRegisterAccessor.cpp
   (modified)
   - testConversionTypes (adapted)
-    - Wraps the raw element in `int32_t(...)` before `std::bit_cast` and holds
-      the buffer lock around the backdoor element access.
+    - Wraps the raw element in `int32_t(...)` before `std::bit_cast`, and
+      rewords the comment on the existing buffer lock.
 - tests/executables_src/testNumericAddressedBackendUnified.cpp (modified)
   - ShortRaw_base (adapted)
     - Names `DummyRegisterRawAccessor<int32_t>` explicitly, because class
       template argument deduction does not apply in a non-static data member
       initialiser.
   - OneDRegisterDescriptorBase (adapted)
-    - Holds the buffer lock explicitly around the backdoor element accesses.
+    - Comment-only adaptation of the existing explicit buffer lock.
 
 ## Deferred issue
 
