@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: PLANNED (from DONE)
+Status: READY TO IMPLEMENT (from DONE)
 
 ## Requirements
 
