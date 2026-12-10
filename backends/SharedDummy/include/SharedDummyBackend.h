@@ -172,7 +172,7 @@ namespace ChimeraTK {
           _chunkSegments;
 
       /// size of the home segment
-      size_t getRequiredMemoryWithOverhead();
+      static size_t getRequiredMemoryWithOverhead();
 
       /// the full name of a chunk segment
       [[nodiscard]] std::string getChunkSegmentName(uint64_t bar, uint64_t chunkIndex) const;

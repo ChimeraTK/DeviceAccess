@@ -3,7 +3,6 @@
 
 #include "ProcessManagement.h"
 #include "SharedDummyBackend.h"
-#include "Utilities.h"
 
 #include <boost/filesystem/operations.hpp>
 #include <boost/filesystem/path.hpp>
