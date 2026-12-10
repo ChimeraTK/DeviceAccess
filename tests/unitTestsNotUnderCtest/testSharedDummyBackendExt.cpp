@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
@@ -38,6 +39,21 @@ namespace {
   std::string shmName{SharedDummyBackend::getSharedMemoryName(instanceIdHash, mapFileName, getUserName())};
 
   bool terminationCaught = false;
+
+  /// Full name of the shared-memory object holding the chunk (bar, chunkIndex) of an instance whose base name is given.
+  std::string chunkSegmentName(const std::string& baseName, uint64_t bar, uint64_t chunkIndex) {
+    // Mirrors SharedDummyBackend's internal naming: <base>_BAR_<bar>_CHUNK_<index>.
+    return baseName + "_BAR_" + std::to_string(bar) + "_CHUNK_" + std::to_string(chunkIndex);
+  }
+
+  /// Base name of an instance of its own, so a test which only checks for the absence of segments cannot be confused
+  /// with a concurrently running one.
+  std::string uniqueBaseName(const std::string& tag) {
+    static std::atomic<unsigned> counter{0};
+    const std::string instanceId = tag + "_" + std::to_string(getpid()) + "_" + std::to_string(counter++);
+    const std::size_t hash = Utilities::shmDummyInstanceIdHash(instanceId, {{"map", mapFileName}});
+    return SharedDummyBackend::getSharedMemoryName(hash, mapFileName, getUserName());
+  }
 
   BOOST_AUTO_TEST_SUITE(SharedDummyBackendTestSuite)
 
@@ -246,13 +262,19 @@ namespace {
   }
 
   /**
-   * Just checks if the shared memory has been removed.
+   * Just checks if the shared memory has been removed, the chunk segments included. The written chunks of the test
+   * above are detached from their segments when the shared memory is removed, so a leaked chunk segment would survive
+   * its home segment.
    */
   BOOST_AUTO_TEST_CASE(testVerifyMemoryDeleted) {
     setDMapFilePath("shareddummyTest.dmap");
 
     // Test if memory is removed
     BOOST_CHECK(!shm_exists(shmName));
+
+    // Test if the chunk segments are removed as well
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 13, 0)));
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 1, 0)));
   }
 
   /**
@@ -272,6 +294,43 @@ namespace {
     const std::string otherVersion =
         unversioned + "_v" + std::to_string(SharedDummyBackend::SHARED_MEMORY_LAYOUT_VERSION + 1);
     BOOST_TEST(shmName != otherVersion);
+  }
+
+  /**
+   * A chunk materialised through the public API gets its own segment and leaves nothing behind when the last process
+   * leaves the instance. This checks that chunks are tracked by the chain, which the pid management script detects by
+   * name. It runs in testVerifyCleanup, the catch-all invocation of the script, so the check also runs when the script
+   * stopped early.
+   */
+  BOOST_AUTO_TEST_CASE(testChunkSegmentsAppearAndVanish) {
+    setDMapFilePath("shareddummyTest.dmap");
+
+    const std::string baseNameBefore = uniqueBaseName("chunkLifecycle");
+    // The tests run one after another, so no chunk of another instance exists yet.
+    BOOST_CHECK(!shm_exists(chunkSegmentName(baseNameBefore, 13, 0)));
+
+    {
+      Device dev;
+      dev.open("SHDMEMDEV");
+
+      auto accessor = dev.getOneDRegisterAccessor<int>("FEATURE2/AREA1");
+      std::fill(accessor.begin(), accessor.end(), 7);
+      accessor.write();
+
+      // The register map spells bar 13 as the decimal address, and the accessor's name is only used for messages.
+      const std::string baseName = SharedDummyBackend::getSharedMemoryName(
+          Utilities::shmDummyInstanceIdHash("1", {{"map", mapFileName}}), mapFileName, getUserName());
+      BOOST_CHECK(shm_exists(baseName));
+      BOOST_CHECK(shm_exists(chunkSegmentName(baseName, 13, 0)));
+
+      accessor.read();
+      BOOST_CHECK(std::all_of(accessor.begin(), accessor.end(), [](int i) { return i == 7; }));
+
+      dev.close();
+    }
+
+    BOOST_CHECK(!shm_exists(shmName));
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 13, 0)));
   }
 
   /********************************************************************************************************************/

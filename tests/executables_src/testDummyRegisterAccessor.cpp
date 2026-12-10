@@ -18,6 +18,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -38,7 +39,9 @@ static constexpr uint64_t CHUNK = DummyBackendBase::CHUNK_SIZE;
 /// Write a minimal jmap file with registers at odd byte offsets, a 16-bit register and a register spanning a chunk
 /// boundary, then return its path.
 static std::string writeChunkedBackdoorJmap() {
-  std::string fileName = "chunkedBackdoorAccessor_" + std::to_string(getpid()) + ".jmap";
+  static std::atomic<unsigned> counter{0};
+  std::string fileName =
+      "chunkedBackdoorAccessor_" + std::to_string(getpid()) + "_" + std::to_string(counter++) + ".jmap";
   std::ofstream file(fileName);
   file << R"({
   "mapFormatVersion": "1.0",
@@ -558,7 +561,6 @@ void DummyRegisterTest::testChunkedBackdoorByteAlignedRegister() {
   BOOST_CHECK((word & 0x00ffffff) == 0);
 
   backend->close();
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -588,7 +590,6 @@ void DummyRegisterTest::testChunkedBackdoorRegisterSpanningChunkBoundary() {
   }
 
   backend->close();
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -656,7 +657,6 @@ void DummyRegisterTest::testChunkedBackdoorRawAccessorValueSemantics() {
   BOOST_CHECK(word == 0x1234);
 
   backend->close();
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -692,7 +692,6 @@ void DummyRegisterTest::testChunkedBackdoorRawAccessorNonDefaultRawType() {
   }
 
   backend->close();
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -716,7 +715,6 @@ void DummyRegisterTest::testChunkedBackdoorRawAccessorDeductionGuide() {
   }
 
   backend->close();
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -748,10 +746,17 @@ void DummyRegisterTest::testChunkedBackdoorLockingContract() {
 
   bufferLock.unlock();
 
-  // Without a lock held, the same accessor works as well (the accessors themselves never lock).
-  accessor[0] = int32_t(0x7a7a7a7a);
-  BOOST_CHECK(int(accessor[0]) == 0x7a7a7a7a);
+  // Several accesses under one lock also work for a register of another bar across a chunk boundary, so each element
+  // materialises chunks while the caller holds the lock.
+  {
+    auto boundaryLock = backend->boundary.getBufferLock();
+    for(int i = 0; i < 4; ++i) {
+      backend->boundary[i] = int32_t(0x200 + i);
+    }
+    for(int i = 0; i < 4; ++i) {
+      BOOST_CHECK(int(backend->boundary[i]) == 0x200 + i);
+    }
+  }
 
   backend->close();
-  std::remove(mapFile.c_str());
 }

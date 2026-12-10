@@ -17,6 +17,7 @@
 
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdio>
 #include <fstream>
 #include <string>
@@ -637,9 +638,11 @@ BOOST_AUTO_TEST_CASE(testCreateBackend) {
 static constexpr uint64_t CHUNK_SIZE = DummyBackendBase::CHUNK_SIZE;
 
 /// Write a minimal jmap file to a temporary file and return its path. The map file defines a single 4-byte register
-/// at the given bar and address.
+/// at the given bar and address. Every test uses its own file name, so the tests run one after another in the same
+/// second and in parallel with other test executables without interfering.
 static std::string writeSingleRegisterJmap(uint64_t bar, uint64_t address) {
-  std::string fileName = "chunkedDummyBackend_" + std::to_string(getpid()) + ".jmap";
+  static std::atomic<unsigned> counter{0};
+  std::string fileName = "chunkedDummyBackend_" + std::to_string(getpid()) + "_" + std::to_string(counter++) + ".jmap";
   std::ofstream file(fileName);
   file << R"({
   "mapFormatVersion": "1.0",
@@ -697,8 +700,6 @@ BOOST_AUTO_TEST_CASE(testChunkedWriteReadAcrossChunkBoundary) {
   int32_t after = -1;
   backend.read(bar, address + data.size() * sizeof(int32_t), &after, sizeof(int32_t));
   BOOST_TEST(after == 0);
-
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -717,8 +718,6 @@ BOOST_AUTO_TEST_CASE(testChunkedReadUntouchedChunkYieldsZeros) {
 
   // Reading materialises the chunk (a read materialises missing chunks too), but only that single chunk.
   BOOST_TEST(backend.chunkCount(0) == 1U);
-
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -734,8 +733,6 @@ BOOST_AUTO_TEST_CASE(testChunkedWriteMaterialisesOnlyTouchedChunk) {
   backend.write(bar, 3 * CHUNK_SIZE + 8, &word, sizeof(int32_t));
 
   BOOST_TEST(backend.chunkCount(0) == 1U);
-
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -764,8 +761,6 @@ BOOST_AUTO_TEST_CASE(testChunkedAccessBeyondMapDefinedRange) {
   // Only bar 7 got a chunk, and only one.
   BOOST_TEST(backend.chunkCount(7) == 1U);
   BOOST_TEST(backend.chunkCount(0) == 0U);
-
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -786,7 +781,11 @@ BOOST_AUTO_TEST_CASE(testChunkedBarsAreIndependent) {
   backend.read(otherBar, address, &other, sizeof(int32_t));
   BOOST_TEST(other == 0);
 
-  std::remove(mapFile.c_str());
+  // A word next to the written one in the same bar is untouched as well, so the independence comes from the bar key
+  // and not from the written word being the only one of the chunk.
+  int32_t neighbour = -1;
+  backend.read(bar, address + sizeof(int32_t), &neighbour, sizeof(int32_t));
+  BOOST_TEST(neighbour == 0);
 }
 
 /**********************************************************************************************************************/
@@ -819,8 +818,6 @@ BOOST_AUTO_TEST_CASE(testDeprecatedBarContentsCompatShim) {
   const uint64_t farWordIndex = 1000;
   backend.writeBarContentsWord(otherBar, farWordIndex, 0x22222222);
   BOOST_TEST(backend.readBarContentsWord(otherBar, farWordIndex) == 0x22222222);
-
-  std::remove(mapFile.c_str());
 }
 
 /**********************************************************************************************************************/
@@ -837,5 +834,6 @@ BOOST_AUTO_TEST_CASE(testChunkedTransferSizeMustBeMultipleOfWordSize) {
   BOOST_CHECK_THROW(backend.read(bar, address, &word, 3), ChimeraTK::logic_error);
   BOOST_CHECK_THROW(backend.write(bar, address, &word, 3), ChimeraTK::logic_error);
 
-  std::remove(mapFile.c_str());
+  // The size is checked before any chunk is looked up, so the rejected transfers materialise nothing.
+  BOOST_TEST(backend.chunkCount(bar) == 0U);
 }

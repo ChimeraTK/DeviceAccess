@@ -19,6 +19,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,10 +37,13 @@ constexpr uint64_t CHUNK = DummyBackendBase::CHUNK_SIZE;
 
 /// Write a minimal jmap file to a temporary file and return its path. The map file defines a single register of the
 /// given element count (and hence size) at the given bar and address. An explicit file name may be given to overwrite
-/// an existing map file in place (e.g. to increase the bar sizes under the same name).
+/// an existing map file in place (e.g. to increase the bar sizes under the same name). Every test which does not pass
+/// a name gets its own file, so the tests run one after another in the same second and in parallel with other test
+/// executables without interfering.
 std::string writeJmap(uint64_t bar, uint64_t address, uint64_t numberOfElements, std::string fileName = {}) {
   if(fileName.empty()) {
-    fileName = "chunkedSharedDummyBackend_" + std::to_string(getpid()) + ".jmap";
+    static std::atomic<unsigned> counter{0};
+    fileName = "chunkedSharedDummyBackend_" + std::to_string(getpid()) + "_" + std::to_string(counter++) + ".jmap";
   }
   std::ofstream file(fileName);
   file << R"({
@@ -254,12 +258,13 @@ namespace {
 
       const uint64_t bar = 0;
       const uint64_t firstAddress = 0;
-      const uint64_t lastAddress = numberOfElements * 4 - 4;
+      // The last bytes, within the map-defined range.
+      const uint64_t lastAddress = numberOfElements * 4 - sizeof(int32_t);
 
-      int32_t first = 0x11223344;
+      const int32_t first = 0x11223344;
       backend.write(bar, firstAddress, &first, sizeof(int32_t));
 
-      int32_t last = 0x55667788;
+      const int32_t last = 0x55667788;
       backend.write(bar, lastAddress, &last, sizeof(int32_t));
 
       // The first and the last bytes read back correctly.
@@ -299,8 +304,9 @@ namespace {
       backend.open();
 
       int32_t word = 0x5a5a5a5a;
-      // Materialise 5 chunks across 3 different bars, interleaved so the chain is not sorted by bar or address.
-      // Typed arguments avoid the ambiguity between the uint8_t/uint32_t and uint64_t/uint64_t overloads.
+      // Materialise 5 chunks across 3 different bars, interleaved so the chain is not sorted by bar or address. Only
+      // the first word of each chunk is touched, so each write materialises exactly that one chunk. Typed arguments
+      // avoid the ambiguity between the uint8_t/uint32_t and uint64_t/uint64_t overloads.
       const uint64_t bar0 = 0;
       const uint64_t bar1 = 1;
       const uint64_t bar2 = 2;
@@ -387,8 +393,8 @@ namespace {
   /********************************************************************************************************************/
 
   // A process joining the same segment with a map file of the same name but increased bar sizes works without crash or
-  // confusing errors, and reads the data written by the first process back. The segment name depends only on the map
-  // file name, not on its content, so both processes derive the same name.
+  // confusing errors, reads the data written by the first process back and writes into the increased range. The
+  // segment name depends only on the map file name, not on its content, so both processes derive the same name.
   BOOST_AUTO_TEST_CASE(testJoinSegmentWithIncreasedBarSizes) {
     std::string mapFile = writeJmap(0, 0, 4);
     const size_t instanceHash = uniqueInstanceHash("increased");
@@ -396,63 +402,68 @@ namespace {
 
     const uint64_t bar = 0;
     const uint64_t address = 4;
-    const uint64_t highAddress = size_t{1023} * 4;
+    // The first word of the second chunk: beyond the map-defined size of 1024 bytes. The write to it materialises
+    // exactly one chunk of its own, so the chunking does not depend on the map file content.
+    const uint64_t increasedRangeAddress = CHUNK;
 
-    {
-      SharedDummyBackend backend(instanceHash, mapFile);
-      backend.open();
+    constexpr int32_t parentValue = 0x0badf00d;
+    constexpr int32_t childValue = 0x12345678;
+    constexpr int32_t parentValueAfterChild = 0x24681357;
 
-      // The first process writes a value at an address which is valid in both map versions.
-      int32_t word = 0x0badf00d;
-      backend.write(bar, address, &word, sizeof(int32_t));
+    auto backend = std::make_unique<SharedDummyBackend>(instanceHash, mapFile);
+    backend->open();
+    backend->write(bar, address, &parentValue, sizeof(int32_t));
+    BOOST_TEST(countChunkSegments(baseName) == 1U);
 
-      pid_t child = fork();
-      BOOST_REQUIRE(child >= 0);
+    pid_t child = fork();
+    BOOST_REQUIRE(child >= 0);
 
-      if(child == 0) {
-        // Child: rewrite the map file with increased bar sizes under the same name, then join the segment.
-        int exitCode = 0;
-        try {
-          writeJmap(0, 0, 1024, mapFile);
+    if(child == 0) {
+      // Child: rewrite the map file with increased bar sizes under the same name, then join the segment.
+      int exitCode = 0;
+      try {
+        writeJmap(0, 0, 1024, mapFile);
 
-          SharedDummyBackend childBackend(instanceHash, mapFile);
-          childBackend.open();
+        auto childBackend = std::make_unique<SharedDummyBackend>(instanceHash, mapFile);
+        childBackend->open();
 
-          // The value written by the parent is visible.
-          int32_t readBack = 0;
-          childBackend.read(bar, address, &readBack, sizeof(int32_t));
-          if(readBack != 0x0badf00d) {
-            exitCode = 1;
-          }
-
-          // A write through the increased-size map works as well.
-          int32_t other = 0x12345678;
-          childBackend.write(bar, highAddress, &other, sizeof(int32_t));
-        }
-        catch(const std::exception&) {
-          exitCode = 2;
+        // The value written by the parent is visible.
+        int32_t readBack = 0;
+        childBackend->read(bar, address, &readBack, sizeof(int32_t));
+        if(readBack != parentValue) {
+          exitCode = 1;
         }
 
-        // _exit to avoid running the destructors of the inherited parent objects.
-        std::_Exit(exitCode);
+        // A write through the increased-size map works as well.
+        childBackend->write(bar, increasedRangeAddress, &childValue, sizeof(int32_t));
+      }
+      catch(const std::exception&) {
+        exitCode = 2;
       }
 
-      int status = 0;
-      BOOST_REQUIRE(waitpid(child, &status, 0) == child);
-      BOOST_TEST(WIFEXITED(status));
-      BOOST_TEST(WEXITSTATUS(status) == 0);
-
-      // The parent still sees its own value and the child's write to the increased range.
-      int32_t readBack = 0;
-      backend.read(bar, address, &readBack, sizeof(int32_t));
-      BOOST_TEST(readBack == 0x0badf00d);
-
-      int32_t other = 0;
-      backend.read(bar, highAddress, &other, sizeof(int32_t));
-      BOOST_TEST(other == 0x12345678);
-
-      backend.close();
+      // _exit to avoid running the destructors of the inherited parent objects. The parent detects the stale pid.
+      std::_Exit(exitCode);
     }
+
+    int status = 0;
+    BOOST_REQUIRE(waitpid(child, &status, 0) == child);
+    BOOST_TEST(WIFEXITED(status));
+    BOOST_TEST(WEXITSTATUS(status) == 0);
+
+    // The child's chunk joins the existing one, so the chain holds both.
+    BOOST_TEST(countChunkSegments(baseName) == 2U);
+
+    // The parent still sees its own value and the child's write into the increased range.
+    int32_t readBack = 0;
+    backend->read(bar, address, &readBack, sizeof(int32_t));
+    BOOST_TEST(readBack == parentValue);
+
+    int32_t other = 0;
+    backend->read(bar, increasedRangeAddress, &other, sizeof(int32_t));
+    BOOST_TEST(other == childValue);
+
+    backend->write(bar, address, &parentValueAfterChild, sizeof(int32_t));
+    backend.reset();
 
     // After the last process leaves, the child's stale pid is detected and every segment of the instance is removed.
     BOOST_TEST(countChunkSegments(baseName) == 0U);

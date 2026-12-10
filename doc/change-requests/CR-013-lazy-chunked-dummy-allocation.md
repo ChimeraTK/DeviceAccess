@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO IMPLEMENT (from DONE)
+Status: IMPLEMENTED (from DONE)
 
 ## Requirements
 
@@ -774,7 +774,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   device exposes a bogus map size (0x00000000a0804020) without a matching
   /dev/uio0 node, so mmap fails. This is outside the change; the test is a
   pre-existing environmental failure, not a regression.
-- DI-10 [DEFECT] Several new shared-dummy chunk tests touched a whole
+- DI-10 [IMPLEMENTED] Several new shared-dummy chunk tests touched a whole
   CHUNK_SIZE-sized area per bar, so a single transfer (e.g. write(bar0, 4*CHUNK,
   &word, 4)) spans 4096 chunks. Each materialised chunk costs 1 MiB + 64 KiB,
   the huge-map test alone reserved about 8.25 GiB in /dev/shm, the chain test
@@ -786,3 +786,15 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   second, so they overwrote each other's temporary .jmap files (a one-word map
   replaced by a 4 KiB one), and one scenario crashed a later test with 'semId
   already exists' because the aborted test left the home segment behind.
+- DI-11 [ACCEPTED] Chunk tests keep their temporary .jmap files in the working
+  directory instead of removing them at the end. testDummyBackend leaves 7 files
+  and testDummyRegisterAccessor 6 per run (the unique counter in
+  writeSingleRegisterJmap/writeChunkedBackdoorJmap prevents name collisions,
+  which fixes the overwrite part of DI-10, but the files accumulate), and one
+  file of writeJmap in tests/executables_src/testSharedDummyBackend.cpp is left
+  behind by the gtest-less abort path. The files are build-directory clutter
+  only; they are not tracked by git and do not influence any other test.
+- DI-12 [ACCEPTED] tests/executables_src/testUioBackendUnified.cpp fails on this
+  machine with 'UioMmap construction failed'. The file is identical to the
+  baseline; the uio_dummy device exposes a bogus map size, so the failure is
+  environmental and outside the change (already recorded as DI-9).
