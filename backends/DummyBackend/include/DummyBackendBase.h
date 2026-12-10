@@ -10,20 +10,6 @@
 
 #include <cstddef>
 #include <functional>
-#include <sstream>
-
-// macro to avoid code duplication
-#define TRY_REGISTER_ACCESS(COMMAND)                                                                                   \
-  try {                                                                                                                \
-    COMMAND                                                                                                            \
-  }                                                                                                                    \
-  catch(std::out_of_range & outOfRangeException) {                                                                     \
-    std::stringstream errorMessage;                                                                                    \
-    errorMessage << "Invalid address offset " << address << " in bar " << bar << "."                                   \
-                 << "Caught out_of_range exception: " << outOfRangeException.what();                                   \
-    std::cout << errorMessage.str() << std::endl;                                                                      \
-    throw ChimeraTK::logic_error(errorMessage.str());                                                                  \
-  }
 
 namespace ChimeraTK {
   /**

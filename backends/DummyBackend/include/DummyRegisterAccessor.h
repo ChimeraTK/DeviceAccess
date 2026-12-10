@@ -246,7 +246,8 @@ namespace ChimeraTK {
 
     /** Obtain the buffer lock of the backend. The caller must hold it around every backdoor element access and
      * release it as soon as possible, since it blocks all other functionality of the backend. Holding it lets a caller
-     * perform many element accesses under one lock instead of one lock per element. */
+     * perform many element accesses under one lock instead of one lock per element.
+     */
     std::unique_lock<std::mutex> getBufferLock() { return std::unique_lock<std::mutex>(_dev->mutex); }
 
    protected:
@@ -506,7 +507,8 @@ namespace ChimeraTK {
 
     /** Obtain the buffer lock of the backend. The caller must hold it around every backdoor element access and
      * release it as soon as possible, since it blocks all other functionality of the backend. Holding it lets a caller
-     * perform many element accesses under one lock instead of one lock per element. */
+     * perform many element accesses under one lock instead of one lock per element.
+     */
     std::unique_lock<std::mutex> getBufferLock() { return std::unique_lock<std::mutex>(this->_backend->mutex); }
 
    protected:

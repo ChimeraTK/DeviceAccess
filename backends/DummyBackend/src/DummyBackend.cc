@@ -32,8 +32,7 @@ namespace ChimeraTK {
   /********************************************************************************************************************/
 
   std::byte* DummyBackend::getChunk(uint64_t bar, uint64_t chunkIndex) {
-    // std::vector<std::byte> is value-initialised on first access because operator[] default-constructs the vector,
-    // which yields a zero-initialised, CHUNK_SIZE big buffer.
+    // operator[] default-constructs an empty vector, which the resize then fills with zeros to CHUNK_SIZE.
     auto& chunk = _barChunks[{bar, chunkIndex}];
     if(chunk.empty()) {
       chunk.resize(CHUNK_SIZE, std::byte{0});
@@ -94,18 +93,16 @@ namespace ChimeraTK {
   /********************************************************************************************************************/
 
   void DummyBackend::write(uint64_t bar, uint64_t address, int32_t const* data, size_t sizeInBytes) {
-    {
-      std::lock_guard<std::mutex> lock(mutex);
-      assert(_opened);
-      checkActiveException();
-      checkSizeIsMultipleOfWordSize(sizeInBytes);
-      transferChunked(
-          bar, address, sizeInBytes, [this](uint64_t b, uint64_t chunkIndex) { return getChunk(b, chunkIndex); },
-          [data](size_t size, std::byte* chunk, size_t bytesDone) {
-            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-            std::memcpy(chunk, reinterpret_cast<const std::byte*>(data) + bytesDone, size);
-          });
-    }
+    std::lock_guard<std::mutex> lock(mutex);
+    assert(_opened);
+    checkActiveException();
+    checkSizeIsMultipleOfWordSize(sizeInBytes);
+    transferChunked(
+        bar, address, sizeInBytes, [this](uint64_t b, uint64_t chunkIndex) { return getChunk(b, chunkIndex); },
+        [data](size_t size, std::byte* chunk, size_t bytesDone) {
+          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+          std::memcpy(chunk, reinterpret_cast<const std::byte*>(data) + bytesDone, size);
+        });
     // we call the callback functions after releasing the mutex in order to
     // avoid the risk of deadlocks.
     runWriteCallbackFunctionsForAddressRange(AddressRange(bar, address, sizeInBytes));

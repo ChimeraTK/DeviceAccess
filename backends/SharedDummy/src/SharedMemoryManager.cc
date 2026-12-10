@@ -91,7 +91,7 @@ namespace ChimeraTK {
 
     std::string current = startName;
     while(true) {
-      // Map the segment read-only to read its header.
+      // Map the segment to read its header.
       boost::interprocess::managed_shared_memory shm(boost::interprocess::open_only, current.c_str());
       auto* header = shm.find<SharedMemoryChunkHeader>(boost::interprocess::unique_instance).first;
       if(header == nullptr) {
@@ -143,14 +143,8 @@ namespace ChimeraTK {
       tailName = walkToTail(_chunkList->headName);
     }
 
-    std::string previousLinkHolder;
-    if(tailName.empty()) {
-      // empty chain: the head will link to the new chunk
-      previousLinkHolder.clear();
-    }
-    else {
-      previousLinkHolder = tailName;
-    }
+    // For an empty chain the head will link to the new chunk, so the holder stays empty.
+    std::string previousLinkHolder = tailName;
 
     // Step 2: write the link before the segment exists, so it is always reachable from the head.
     if(previousLinkHolder.empty()) {

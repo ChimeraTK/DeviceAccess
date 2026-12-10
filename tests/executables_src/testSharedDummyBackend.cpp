@@ -402,7 +402,7 @@ namespace {
 
     const uint64_t bar = 0;
     const uint64_t address = 4;
-    // The first word of the second chunk: beyond the map-defined size of 1024 bytes. The write to it materialises
+    // The first word of the second chunk: beyond the map-defined size of 16 bytes. The write to it materialises
     // exactly one chunk of its own, so the chunking does not depend on the map file content.
     const uint64_t increasedRangeAddress = CHUNK;
 
