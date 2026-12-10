@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO IMPLEMENT (from DONE)
+Status: IMPLEMENTED (from DONE)
 
 ## Requirements
 
@@ -749,7 +749,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   the lock is taken through an accessor of the same backend,
   `device->muxedBackdoor->getBufferLock()`). Resolution: hold that lock around
   the accesses in `testMuxedRegisterAccessor`.
-- DI-4 [FOLDED-IN] Spec/code mismatch: the specification stated each backend
+- DI-4 [DONE] Spec/code mismatch: the specification stated each backend
   implements "one virtual storage method returning a `std::byte*` to a chunk"
   and that the transfer helper "calls the virtual storage method for each
   touched chunk", but the implementation has no virtual method at all:
@@ -768,3 +768,9 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
 - DI-8 [DUPLICATE] Reported that the section was truncated from DI-3 on, so the
   entries of DI-4, DI-5 and DI-6 were unreadable. Its correction is the one
   folded as DI-2.
+- DI-9 [ACCEPTED] tests/executables_src/testUioBackendUnified.cpp fails on this
+  machine: RawUioAccess reports 'UioMmap construction failed'. The test file is
+  identical to the baseline and its failure is environmental - the uio_dummy
+  device exposes a bogus map size (0x00000000a0804020) without a matching
+  /dev/uio0 node, so mmap fails. This is outside the change; the test is a
+  pre-existing environmental failure, not a regression.
