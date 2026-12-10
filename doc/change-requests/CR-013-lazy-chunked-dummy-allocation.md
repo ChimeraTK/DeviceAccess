@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: STYLE REVIEWED (from DONE)
+Status: READY TO IMPLEMENT (from DONE)
 
 ## Requirements
 
@@ -907,3 +907,17 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   are timing-only findings; the file involved in (a) is identical to the
   baseline. The code leaves no state after the runs: no segments in /dev/shm,
   worktree clean.
+- DI-27 [DEFECT] DummyBackend::write in
+  backends/DummyBackend/src/DummyBackend.cc now runs the write callback
+  functions while still holding `mutex`: the brace scope that released the lock
+  before runWriteCallbackFunctionsForAddressRange() was removed together with
+  the TRY_REGISTER_ACCESS macro (DI-18), but the scope was not only for the
+  macro. The baseline released the lock before calling the callbacks, the
+  still-present comment in the function says so, and
+  writeRegisterWithoutCallback() is documented as usable inside a callback for
+  re-synchronization; a callback that touches the backend (e.g.
+  writeRegisterWithoutCallback) now self-deadlocks on the non-recursive
+  std::mutex. The Specifications only say write goes through transferChunked
+  'under DummyBackend::mutex as before', which includes releasing it before the
+  callbacks. Restore the separate scope (or an explicit unlock) around the lock,
+  checks and transfer, so the callbacks run unlocked as before.
