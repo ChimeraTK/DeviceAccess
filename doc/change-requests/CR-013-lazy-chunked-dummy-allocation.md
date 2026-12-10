@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTED (from DONE)
+Status: READY TO IMPLEMENT (from DONE)
 
 ## Requirements
 
@@ -774,3 +774,15 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   device exposes a bogus map size (0x00000000a0804020) without a matching
   /dev/uio0 node, so mmap fails. This is outside the change; the test is a
   pre-existing environmental failure, not a regression.
+- DI-10 [DEFECT] Several new shared-dummy chunk tests touched a whole
+  CHUNK_SIZE-sized area per bar, so a single transfer (e.g. write(bar0, 4*CHUNK,
+  &word, 4)) spans 4096 chunks. Each materialised chunk costs 1 MiB + 64 KiB,
+  the huge-map test alone reserved about 8.25 GiB in /dev/shm, the chain test
+  about 3 GiB and testJoinSegmentWithIncreasedBarSizes 4 MiB per process. This
+  contradicts Requirements 'Nothing outside the chunk arithmetic depends on the
+  concrete chunk size' (the write size did) and the Test plan, whose cases say
+  'the first and the last few bytes' and 'only that bar's chunk exists'.
+  Observed side effects: several tests wrote the same base name in the same
+  second, so they overwrote each other's temporary .jmap files (a one-word map
+  replaced by a 4 KiB one), and one scenario crashed a later test with 'semId
+  already exists' because the aborted test left the home segment behind.
