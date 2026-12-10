@@ -46,15 +46,6 @@ namespace {
     return baseName + "_BAR_" + std::to_string(bar) + "_CHUNK_" + std::to_string(chunkIndex);
   }
 
-  /// Base name of an instance of its own, so a test which only checks for the absence of segments cannot be confused
-  /// with a concurrently running one.
-  std::string uniqueBaseName(const std::string& tag) {
-    static std::atomic<unsigned> counter{0};
-    const std::string instanceId = tag + "_" + std::to_string(getpid()) + "_" + std::to_string(counter++);
-    const std::size_t hash = Utilities::shmDummyInstanceIdHash(instanceId, {{"map", mapFileName}});
-    return SharedDummyBackend::getSharedMemoryName(hash, mapFileName, getUserName());
-  }
-
   BOOST_AUTO_TEST_SUITE(SharedDummyBackendTestSuite)
 
   struct TestFixture {
@@ -305,8 +296,8 @@ namespace {
   BOOST_AUTO_TEST_CASE(testChunkSegmentsAppearAndVanish) {
     setDMapFilePath("shareddummyTest.dmap");
 
-    const std::string baseNameBefore = uniqueBaseName("chunkLifecycle");
-    // The tests run one after another, so no chunk of another instance exists yet.
+    const std::string baseNameBefore = shmName;
+    // TestVerifyMemoryDeleted ran before and leaves no chunk behind, so the instance is empty here.
     BOOST_CHECK(!shm_exists(chunkSegmentName(baseNameBefore, 13, 0)));
 
     {
