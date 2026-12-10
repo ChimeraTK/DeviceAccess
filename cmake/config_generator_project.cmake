@@ -38,6 +38,9 @@ endforeach()
 # prepare a configure script which knows the version of config generator to call
 configure_file(${PROJECT_SOURCE_DIR}/cmake/ConfigGenerator_configureThisHost.sh.in ${PROJECT_BINARY_DIR}/configureThisHost.sh @ONLY)
 
+# prepare the config generator entry point of this project
+configure_file(${CMAKE_CURRENT_LIST_DIR}/ConfigGenerator_config.sh.in ${PROJECT_BINARY_DIR}/config @ONLY)
+
 
 # install server types (scripts are installed by upstream config generator project)
 foreach(servertype ${servertypes})
@@ -48,3 +51,4 @@ foreach(servertype ${servertypes})
 endforeach()
 
 install(PROGRAMS ${PROJECT_BINARY_DIR}/configureThisHost.sh DESTINATION "${DESTDIR}" )
+install(PROGRAMS ${PROJECT_BINARY_DIR}/config DESTINATION "${DESTDIR}" )
