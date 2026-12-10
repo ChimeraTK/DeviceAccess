@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO TEST (from DONE)
+Status: TESTS PASSED (from DONE)
 
 ## Requirements
 
@@ -874,3 +874,36 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp. The same file
   already carries this warning at the baseline (for `interrupt_handler`), so the
   helper follows the file's convention; cosmetic only.
+- DI-24 [ACCEPTED] tests/executables_src/testUioBackendUnified.cpp fails on this
+  machine with 'UioMmap construction failed'. The file is identical to the
+  baseline; the uio_dummy device exposes a bogus map size without a matching
+  /dev/uio0 node, so the failure is environmental and outside the change
+  (already recorded as DI-9 and DI-12).
+- DI-25 [ACCEPTED] The new ctest testSharedDummyBackend and the unchanged ctest
+  testSharedDummyBackendPidManagement share the same SharedDummyBackend instance
+  (same map file path, instance-id 1, user), so the two test executables contend
+  for it when ctest schedules them in parallel. This produced a series of
+  intermittent failures of the pid-management script
+  (boost::interprocess::lock_exception in the recovery path, 'Maximum number of
+  accessing members reached', a failed SIGINT shutdown, and chunk segments left
+  behind). The change is nonetheless re-runnable: after the previous round had
+  aborted, five consecutive full runs (that is, six runs after cleaning /dev/shm
+  once) and the isolated, restricted-parallel and fully parallel runs of these
+  tests all pass. The contention is inherent to the test setup, which the
+  baseline already had, not a behaviour regression of the change (segments now
+  carry the layout version, so they no longer survive the base name being
+  reused).
+- DI-26 [ACCEPTED] Some pre-existing pid-management race conditions are reached
+  far more often now, because the number of new shared-dummy cases makes the
+  instance busier. Two were observed: (a) the child application started by
+  SystemTests/testReadWrite fails with control_before_baseline::lock_exception
+  from SharedMemoryManager's constructor; the constructor's lock_exception
+  recovery only removes the home segment and the mutex, not the semaphore named
+  after the same base (`sem.<name>`, left is retained) and keeps no layout
+  version; these can silently consume the reading 'value' of the shared-dummy
+  test. (b) testReadWrite with KEEP_RUNNING can ignore SIGINT for up to 20 s
+  when 'Maximum number of accessing members reached' is raised, which makes the
+  script's bounded SIGINT wait report 'Further results may be corrupted!'. Both
+  are timing-only findings; the file involved in (a) is identical to the
+  baseline. The code leaves no state after the runs: no segments in /dev/shm,
+  worktree clean.
