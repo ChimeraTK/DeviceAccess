@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: TESTS PASSED (from DONE)
+Status: READY TO IMPLEMENT (from DONE)
 
 ## Requirements
 
@@ -842,3 +842,35 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   of the home segment as a bare 4096 in the sum. A named constant next to
   `CHUNK_SEGMENT_SIZE` would be clearer, but the value is not wrong and the
   comment explains it.
+- DI-20 [DEFECT] Two includes became dead through the change and clang-tidy-22
+  reports them as new misc-include-cleaner warnings: `DummyRegisterAccessor.h`
+  in backends/DummyBackend/src/DummyBackend.cc (its only use, the out-of-line
+  `DummyBackend::getRawAccessor`, moved into the header) and `Utilities.h` in
+  backends/SharedDummy/src/SharedMemoryManager.cc (the removed
+  `Utilities::createShmName` was its only use). The no-warnings policy forbids
+  new linter warnings. Remove both; DummyBackend.cc then needs `#include
+  "DummyBackend.h"`, since it only got the class header through the accessor
+  header.
+- DI-21 [DEFECT] clang-tidy-22 reports
+  readability-convert-member-functions-to-static for
+  `SharedMemoryManager::getRequiredMemoryWithOverhead` in
+  backends/SharedDummy/src/SharedMemoryManager.cc. Since the bar sizes went
+  away, the function no longer touches a member, so it is a new linter warning:
+  make it `static` (the class declaration in
+  backends/SharedDummy/include/SharedDummyBackend.h changes accordingly, which
+  the Specifications do not forbid) or suppress the warning with a NOLINT and a
+  reason.
+- DI-22 [ACCEPTED] clang-tidy-22 reports modernize-use-ranges for the
+  `std::fill` and `std::all_of` calls of the new
+  `testChunkSegmentsAppearAndVanish` in
+  tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp: fixable, but the
+  same idiom is used throughout the baseline tests (e.g.
+  `BOOST_REQUIRE(dummyBackend->_barContents[0].size() >= 13)` era code and other
+  `std::all_of` loops), so the new lines follow local practice and do not
+  justify another round.
+- DI-23 [ACCEPTED] clang-tidy-22 reports
+  llvm-prefer-static-over-anonymous-namespace for the new helper
+  `chunkSegmentName` in the anonymous namespace of
+  tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp. The same file
+  already carries this warning at the baseline (for `interrupt_handler`), so the
+  helper follows the file's convention; cosmetic only.
