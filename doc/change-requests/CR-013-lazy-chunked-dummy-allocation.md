@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: TESTS PASSED (from DONE)
+Status: READY TO IMPLEMENT (from DONE)
 
 ## Requirements
 
@@ -798,3 +798,47 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   machine with 'UioMmap construction failed'. The file is identical to the
   baseline; the uio_dummy device exposes a bogus map size, so the failure is
   environmental and outside the change (already recorded as DI-9).
+- DI-13 [DEFECT] backends/DummyBackend/include/DummyBackendBase.h still defines
+  the `TRY_REGISTER_ACCESS` macro together with its "macro to avoid code
+  duplication" comment and `#include <sstream>`. The Specifications of
+  `DummyBackend` state that the macro is removed, and nothing in the tree uses
+  it any more, so it is dead code in an installed header. Removing it also makes
+  `<sstream>` unused there.
+- DI-14 [DEFECT] In tests/executables_src/testDummyRegisterAccessor.cpp the `//
+  NOLINTNEXTLINE(readability-convert-member-functions-to-static)` preamble line
+  of each of the six new chunked backdoor test cases is 126 columns long. The
+  project limit is 120 columns, and clang-format does not reflow comments, so it
+  cannot fix these lines. Shorten the trailing rationale (the NOLINT itself
+  stays).
+- DI-15 [DEFECT] Two multi-line Doxygen comments in
+  backends/DummyBackend/include/DummyRegisterAccessor.h, the ones of
+  `DummyRegisterAccessor::getBufferLock()` and of
+  `DummyRegisterRawAccessor::getBufferLock()`, close with `*/` at the end of the
+  last text line. The style requires the closing token on its own line.
+- DI-16 [DEFECT] Three comments added by the change state something untrue.
+  `DummyBackend::getChunk()` in backends/DummyBackend/src/DummyBackend.cc says
+  that `operator[]` default-constructs a zero-initialised CHUNK_SIZE big vector
+  (it yields an empty vector, and the `resize` fills it).
+  `SharedMemoryManager::walkToTail()` in
+  backends/SharedDummy/src/SharedMemoryManager.cc says it maps the segment
+  read-only, but it opens it read-write. The comment above
+  `increasedRangeAddress` in tests/executables_src/testSharedDummyBackend.cpp
+  calls the four-element map a "map-defined size of 1024 bytes" (that map
+  defines 16 bytes; 1024 is the element count of the increased map).
+- DI-17 [DEFECT] Unused includes were added by the change: `<atomic>` in
+  tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp (clang-tidy reports
+  it) and `<cstdio>` in tests/executables_src/testDummyBackend.cpp and
+  tests/executables_src/testDummyRegisterAccessor.cpp (neither file uses
+  std::remove or a printf family function). Remove them.
+- DI-18 [DEFECT] Two redundant constructs are left from the macro removal.
+  `DummyBackend::write` in backends/DummyBackend/src/DummyBackend.cc still wraps
+  lock, checks and transfer in an extra brace scope that only the removed
+  `TRY_REGISTER_ACCESS` needed. `SharedMemoryManager::appendToChain` in
+  backends/SharedDummy/src/SharedMemoryManager.cc has an if/else whose
+  empty-chain branch calls `clear()` on a just default-constructed string, which
+  is a no-op; `std::string previousLinkHolder = tailName;` expresses the same.
+- DI-19 [ACCEPTED] `SharedMemoryManager::getRequiredMemoryWithOverhead` in
+  backends/SharedDummy/src/SharedMemoryManager.cc keeps the fixed base allowance
+  of the home segment as a bare 4096 in the sum. A named constant next to
+  `CHUNK_SEGMENT_SIZE` would be clearer, but the value is not wrong and the
+  comment explains it.
