@@ -39,8 +39,6 @@ depends on the concrete chunk size, the tests included.
   internal buffers. They return value-semantic proxies which handle the chunk
   discontinuities and support arbitrary byte-aligned registers (multi-byte
   access via `memcpy`).
-- The size queries of the backdoor accessors keep reporting the number of
-  elements the map file defines; addresses beyond that stay valid.
 - The locking contract of the backdoor accessors stays as it is: the accessors
   take no lock, the caller holds the buffer lock and may perform many accesses
   under one lock. `getBufferLock()` stays available and is not deprecated on
@@ -648,9 +646,6 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
     - Exercises the public API (ordinary accessors) instead of the backdoor
       accessor against itself; the element reads, writes and inc/dec assertions
       it already made stay.
-  - Size queries (unchanged)
-    - The accessors' `getNumberOfElements()` keeps reporting the element count
-      of the map file, in particular for a register with more than one element.
   - testMuxedRegisterAccessor (adapted)
     - Holds the buffer lock around the backdoor element accesses, taken through
       an accessor of the same backend since
