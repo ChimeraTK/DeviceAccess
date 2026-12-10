@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO IMPLEMENT (from DONE)
+Status: IMPLEMENTED (from DONE)
 
 ## Requirements
 
@@ -907,7 +907,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   are timing-only findings; the file involved in (a) is identical to the
   baseline. The code leaves no state after the runs: no segments in /dev/shm,
   worktree clean.
-- DI-27 [DEFECT] DummyBackend::write in
+- DI-27 [IMPLEMENTED] DummyBackend::write in
   backends/DummyBackend/src/DummyBackend.cc now runs the write callback
   functions while still holding `mutex`: the brace scope that released the lock
   before runWriteCallbackFunctionsForAddressRange() was removed together with

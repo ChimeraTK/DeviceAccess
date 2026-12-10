@@ -94,16 +94,18 @@ namespace ChimeraTK {
   /********************************************************************************************************************/
 
   void DummyBackend::write(uint64_t bar, uint64_t address, int32_t const* data, size_t sizeInBytes) {
-    std::lock_guard<std::mutex> lock(mutex);
-    assert(_opened);
-    checkActiveException();
-    checkSizeIsMultipleOfWordSize(sizeInBytes);
-    transferChunked(
-        bar, address, sizeInBytes, [this](uint64_t b, uint64_t chunkIndex) { return getChunk(b, chunkIndex); },
-        [data](size_t size, std::byte* chunk, size_t bytesDone) {
-          // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
-          std::memcpy(chunk, reinterpret_cast<const std::byte*>(data) + bytesDone, size);
-        });
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      assert(_opened);
+      checkActiveException();
+      checkSizeIsMultipleOfWordSize(sizeInBytes);
+      transferChunked(
+          bar, address, sizeInBytes, [this](uint64_t b, uint64_t chunkIndex) { return getChunk(b, chunkIndex); },
+          [data](size_t size, std::byte* chunk, size_t bytesDone) {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+            std::memcpy(chunk, reinterpret_cast<const std::byte*>(data) + bytesDone, size);
+          });
+    }
     // we call the callback functions after releasing the mutex in order to
     // avoid the risk of deadlocks.
     runWriteCallbackFunctionsForAddressRange(AddressRange(bar, address, sizeInBytes));
