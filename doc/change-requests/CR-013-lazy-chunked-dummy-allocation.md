@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTED (from DONE)
+Status: READY TO TEST (from DONE)
 
 ## Requirements
 
@@ -774,7 +774,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   device exposes a bogus map size (0x00000000a0804020) without a matching
   /dev/uio0 node, so mmap fails. This is outside the change; the test is a
   pre-existing environmental failure, not a regression.
-- DI-10 [IMPLEMENTED] Several new shared-dummy chunk tests touched a whole
+- DI-10 [DONE] Several new shared-dummy chunk tests touched a whole
   CHUNK_SIZE-sized area per bar, so a single transfer (e.g. write(bar0, 4*CHUNK,
   &word, 4)) spans 4096 chunks. Each materialised chunk costs 1 MiB + 64 KiB,
   the huge-map test alone reserved about 8.25 GiB in /dev/shm, the chain test
