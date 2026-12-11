@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IN PROGRESS (from DONE)
+Status: READY TO IMPLEMENT
 
 ## Requirements
 
@@ -907,27 +907,21 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   are timing-only findings; the file involved in (a) is identical to the
   baseline. The code leaves no state after the runs: no segments in /dev/shm,
   worktree clean.
-- DI-27 [FATAL] DummyBackend::write in backends/DummyBackend/src/DummyBackend.cc
-  now runs the write callback functions while still holding `mutex`: the brace
-  scope that released the lock before runWriteCallbackFunctionsForAddressRange()
-  was removed together with the TRY_REGISTER_ACCESS macro (DI-18), but the scope
-  was not only for the macro. The baseline released the lock before calling the
-  callbacks, the still-present comment in the function says so, and
-  writeRegisterWithoutCallback() is documented as usable inside a callback for
-  re-synchronization; a callback that touches the backend (e.g.
-  writeRegisterWithoutCallback) now self-deadlocks on the non-recursive
-  std::mutex. The Specifications only say write goes through transferChunked
-  'under DummyBackend::mutex as before', which includes releasing it before the
-  callbacks. Restore the separate scope (or an explicit unlock) around the lock,
-  checks and transfer, so the callbacks run unlocked as before.
-- DI-28 [DEFECT] DI-27 is not resolved: DummyBackend::write in
-  backends/DummyBackend/src/DummyBackend.cc still runs the write callback
-  functions while holding `mutex`. Lines 97 and 108 still carry the barer brace
-  scope around lock, checks and transferChunked (the DI-18 removal was
-  reverted), so with the non-recursive std::mutex a callback calling
-  writeRegisterWithoutCallback() deadlocks. The Specifications require the
-  callbacks to run unlocked as at the baseline. The new test
-  testWriteCallbackRunsWithoutBackendLock in
-  tests/executables_src/testDummyBackend.cpp reproduces it: the test passes on
-  the current code and times out with the deadlock when the brace scope is moved
-  back to wrap only the transfer, as the Specifications prescribe.
+- DI-27 [REJECTED] Invalid: `DummyBackend::write` in
+  backends/DummyBackend/src/DummyBackend.cc releases `mutex` before the write
+  callbacks run. Its brace scope at lines 97-108 wraps the lock, the checks and
+  `transferChunked`, and closes before
+  `runWriteCallbackFunctionsForAddressRange()` at line 111, which matches the
+  baseline and the comment that describes it. A callback calling
+  `writeRegisterWithoutCallback()` therefore does not self-deadlock, as
+  `testWriteCallbackRunsWithoutBackendLock` in
+  tests/executables_src/testDummyBackend.cpp:363 shows.
+- DI-28 [REJECTED] Invalid: DI-27 is resolved. In
+  backends/DummyBackend/src/DummyBackend.cc the brace scope at lines 97-108
+  closes before `runWriteCallbackFunctionsForAddressRange()` at line 111, so
+  the lock is released when the write callbacks run, as at the baseline. The
+  claimed reproduction
+  `testWriteCallbackRunsWithoutBackendLock` in
+  tests/executables_src/testDummyBackend.cpp:363 calls
+  `writeRegisterWithoutCallback()` from the callback and would deadlock if the
+  lock were held, so the report contradicts the code and the passing test.
