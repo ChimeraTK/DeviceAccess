@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: TESTS PASSED
+Status: STYLE REVIEWED
 
 ## Requirements
 
@@ -938,3 +938,10 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   closes before `runWriteCallbackFunctionsForAddressRange()`, so the
   callback-lock claim is verifiable without a new test. Remove the test case so
   the tree holds only what the specifications name.
+- DI-30 [ACCEPTED] backends/DummyBackend/include/DummyBackend.h, the declaration
+  of the deprecated member `_barContents`: its `//
+  NOLINTNEXTLINE(misc-non-private-member-variables-in-classes)` suppresses
+  nothing, because that check is not enabled by the project's `.clang-tidy`
+  (verified: removing the comment yields no warning at that declaration). A
+  suppression for a disabled check is dead noise in an installed header, but it
+  is cosmetic and does not justify another round.
