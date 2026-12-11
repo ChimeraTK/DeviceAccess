@@ -165,7 +165,16 @@
 
     check_process_termination $PID_STILL_RUNNING_PROCESS 20 SIGINT STILLRUNNING
 
-    # Test if memory has been deleted.
+    # Test if memory has been deleted. The layout version of the segment name and the chunk segments are checked
+    # as well, so the chunk test runs first and the memory check covers the segments it left behind.
+    ./testSharedDummyBackendExt --run_test=SharedDummyBackendTestSuite/testLayoutVersionPartOfSegmentName:SharedDummyBackendTestSuite/testChunkSegmentsAppearAndVanish
+    CLEANUP_RESULT=$?
+
+    if [[ $CLEANUP_RESULT -ne 0 ]]; then
+        echo "Testing PID Management of SharedDummyBackend failed. The segment names or the chunk segments are wrong."
+        TEST_RESULT=$(( $TEST_RESULT + 8 ))
+    fi
+
     ./testSharedDummyBackendExt --run_test=SharedDummyBackendTestSuite/testVerifyMemoryDeleted
     CLEANUP_RESULT=$?
 

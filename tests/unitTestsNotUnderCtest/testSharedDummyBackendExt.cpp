@@ -5,6 +5,7 @@
 #define BOOST_TEST_MODULE SharedDummyBackendTest
 #include "Device.h"
 #include "ProcessManagement.h"
+#include "SharedDummyBackend.h"
 #include "sharedDummyHelpers.h"
 #include "Utilities.h"
 
@@ -34,9 +35,15 @@ namespace {
   //  Use hardcoded information from the shareddummyTest.dmap to only use public interface here.
   std::string mapFileName{"shareddummy.map"};
   std::size_t instanceIdHash = Utilities::shmDummyInstanceIdHash("1", {{"map", mapFileName}});
-  std::string shmName{Utilities::createShmName(instanceIdHash, mapFileName, getUserName())};
+  std::string shmName{SharedDummyBackend::getSharedMemoryName(instanceIdHash, mapFileName, getUserName())};
 
   bool terminationCaught = false;
+
+  /// Full name of the shared-memory object holding the chunk (bar, chunkIndex) of an instance whose base name is given.
+  std::string chunkSegmentName(const std::string& baseName, uint64_t bar, uint64_t chunkIndex) {
+    // Mirrors SharedDummyBackend's internal naming: <base>_BAR_<bar>_CHUNK_<index>.
+    return baseName + "_BAR_" + std::to_string(bar) + "_CHUNK_" + std::to_string(chunkIndex);
+  }
 
   BOOST_AUTO_TEST_SUITE(SharedDummyBackendTestSuite)
 
@@ -245,13 +252,70 @@ namespace {
   }
 
   /**
-   * Just checks if the shared memory has been removed.
+   * Just checks if the shared memory has been removed, the chunk segments included. The written chunks of the test
+   * above are detached from their segments when the shared memory is removed, so a leaked chunk segment would survive
+   * its home segment.
    */
   BOOST_AUTO_TEST_CASE(testVerifyMemoryDeleted) {
     setDMapFilePath("shareddummyTest.dmap");
 
     // Test if memory is removed
     BOOST_CHECK(!shm_exists(shmName));
+
+    // Test if the chunk segments are removed as well
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 13, 0)));
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 1, 0)));
+  }
+
+  /**
+   * Processes built with different layout versions use different segment names and never attach to each other's
+   * segment. The name derives the layout version as its last component. The pid management script runs this case.
+   */
+  BOOST_AUTO_TEST_CASE(testLayoutVersionPartOfSegmentName) {
+    // Rebuild the unversioned base name from the same inputs the helper uses, to check the version is appended.
+    std::string unversioned = "ChimeraTK_SharedDummy_" + std::to_string(instanceIdHash) + "_" +
+        std::to_string(std::hash<std::string>{}(boost::filesystem::absolute(mapFileName).string())) + "_" +
+        std::to_string(std::hash<std::string>{}(getUserName()));
+
+    BOOST_TEST(shmName != unversioned);
+    BOOST_TEST(shmName == unversioned + "_v" + std::to_string(SharedDummyBackend::SHARED_MEMORY_LAYOUT_VERSION));
+
+    // A process of a different layout version derives a name from a different suffix and so cannot attach.
+    const std::string otherVersion =
+        unversioned + "_v" + std::to_string(SharedDummyBackend::SHARED_MEMORY_LAYOUT_VERSION + 1);
+    BOOST_TEST(shmName != otherVersion);
+  }
+
+  /**
+   * A chunk materialised through the public API gets its own segment and leaves nothing behind when the last process
+   * leaves the instance, so the chunk segments are tracked by the chain. The pid management script runs this case
+   * right before testVerifyMemoryDeleted.
+   */
+  BOOST_AUTO_TEST_CASE(testChunkSegmentsAppearAndVanish) {
+    setDMapFilePath("shareddummyTest.dmap");
+
+    {
+      Device dev;
+      dev.open("SHDMEMDEV");
+
+      auto accessor = dev.getOneDRegisterAccessor<int>("FEATURE2/AREA1");
+      std::fill(accessor.begin(), accessor.end(), 7);
+      accessor.write();
+
+      // The register map spells bar 13 as the decimal address, and the accessor's name is only used for messages.
+      const std::string baseName = SharedDummyBackend::getSharedMemoryName(
+          Utilities::shmDummyInstanceIdHash("1", {{"map", mapFileName}}), mapFileName, getUserName());
+      BOOST_CHECK(shm_exists(baseName));
+      BOOST_CHECK(shm_exists(chunkSegmentName(baseName, 13, 0)));
+
+      accessor.read();
+      BOOST_CHECK(std::all_of(accessor.begin(), accessor.end(), [](int i) { return i == 7; }));
+
+      dev.close();
+    }
+
+    BOOST_CHECK(!shm_exists(shmName));
+    BOOST_CHECK(!shm_exists(chunkSegmentName(shmName, 13, 0)));
   }
 
   /********************************************************************************************************************/
