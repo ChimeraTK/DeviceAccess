@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTED
+Status: READY TO TEST
 
 ## Requirements
 
@@ -924,7 +924,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   tests/executables_src/testDummyBackend.cpp:363 calls
   `writeRegisterWithoutCallback()` from the callback and would deadlock if the
   lock were held, so the report contradicts the code and the passing test.
-- DI-29 [IMPLEMENTED] tests/executables_src/testDummyBackend.cpp carries an
+- DI-29 [DONE] tests/executables_src/testDummyBackend.cpp carries an
   uncommitted, unplanned addition: the new test case
   `testWriteCallbackRunsWithoutBackendLock` (symbol in
   tests/executables_src/testDummyBackend.cpp, right after
