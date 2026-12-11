@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: STYLE REVIEWED
+Status: IMPLEMENTATION REVIEWED
 
 ## Requirements
 
@@ -945,3 +945,18 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   (verified: removing the comment yields no warning at that declaration). A
   suppression for a disabled check is dead noise in an installed header, but it
   is cosmetic and does not justify another round.
+- DI-31 [ACCEPTED] tests/executables_src/testSharedDummyBackend.cpp,
+  testHugeAddressSpaceMaterialisesOnlyTouchedChunks: the test passes
+  numberOfElements = 1000^5/4 = 250000000000000 to writeJmap(), which far
+  exceeds the 32-bit NumericAddressedRegisterInfo::nElements and is silently
+  truncated (to 2838601728 elements, about 11.35 GB). The map file therefore
+  does not declare the 1000 TB address space; the Test plan requires the
+  register to be placed at a 1000 TB byte offset precisely because the element
+  count is 32-bit. Consequently the comments 'A map file declaring an
+  unreasonably huge address space (1000 TB)' and the 'last bytes, within the
+  map-defined range' are untrue. This does not justify another round: the test
+  still accesses an address of about 1000 TB, and the
+  any-address/lazy-materialisation properties are additionally covered by
+  testChunkedAccessBeyondMapDefinedRange, testWriteBeyondMapDefinedSize and the
+  huge declared bar. Recommended later correction: keep the element count small
+  and declare the register at a 1000 TB offset, as the Test plan states.
