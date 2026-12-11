@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO TEST (from IMPLEMENTATION REVIEWED)
+Status: READY TO IMPLEMENT (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -945,7 +945,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   (verified: removing the comment yields no warning at that declaration). A
   suppression for a disabled check is dead noise in an installed header, but it
   is cosmetic and does not justify another round.
-- DI-31 [ACCEPTED] tests/executables_src/testSharedDummyBackend.cpp,
+- DI-31 [IMPLEMENTED] tests/executables_src/testSharedDummyBackend.cpp,
   testHugeAddressSpaceMaterialisesOnlyTouchedChunks: the test passes
   numberOfElements = 1000^5/4 = 250000000000000 to writeJmap(), which far
   exceeds the 32-bit NumericAddressedRegisterInfo::nElements and is silently
@@ -1070,3 +1070,47 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   The assertion (`word & 0x00ffffff == 0`) is correct, and the register's first
   byte at offset 3 is covered as well, so only the wording is off; not worth
   another round.
+- DI-42 [DEFECT] Intermittent failure of the pid/robustness robustness scenario
+  in backends/SharedDummy/src/SharedMemoryManager.cc. The scenario
+  `testReadWrite KEEP_RUNNING` + `testMakeMess` killed within ~0.2 s of starting
+  (the script's own 0.2 s delay at
+  tests/scripts/testSharedDummyBackendPidManagement.sh:159) leaves the instance
+  in a state from which the surviving process aborts: (a) `assert(chunk !=
+  nullptr)` in the existing-segment fast path of
+  `SharedMemoryManager::findOrConstructChunk` fires, and (b)
+  `SharedDummyBackend::SharedMemoryManager::~SharedMemoryManager` catches
+  `interprocess_exception` and calls `std::terminate()`. The process also gets
+  `lock_exception` from `SharedDummyBackend`'s constructor recovery
+  (SharedDummyBackend.cc:28), whose `shared_memory_object::remove` +
+  `named_mutex::remove` + `goto retry` window overlaps a live process. Measured
+  over the same script repeated 8 times from a clean /dev/shm: baseline branch
+  a9868b60 passes 8/8, this branch fails 1/8 (with abort/terminate); over the
+  crash scenario repeated 8 times, baseline fails 8/8 while the branch fails
+  5/8, so the branch has changed how this contention plays out, exactly the
+  regression DI-25 claims does not exist. Consequently the full ctest suite is
+  not reliably green: 4 back-to-back `ctest -j8` runs on this branch failed
+  testSharedDummyBackendPidManagement and the new testSharedDummyBackend in 2 of
+  them, while 4 equivalent runs on the baseline failed only the environmental
+  testUioBackendUnified. `std::terminate()` in the destructor is reachable from
+  that path, which contradicts the Requirement 'A map file with changed content
+  under the same name must not crash or raise confusing errors'. The code needs
+  to tolerate a link or chunk segment vanishing while it is being followed (skip
+  a dangling link, map chunks defensively, do not terminate from the
+  destructor), instead of the current abort/terminate behaviour. Note: DI-25
+  through DI-28 and DI-37 recorded this as accepted test-setup contention; that
+  assessment does not hold against the baseline comparison above.
+- DI-43 [ACCEPTED] DI-31 corrected:
+  tests/executables_src/testSharedDummyBackend.cpp,
+  testHugeAddressSpaceMaterialisesOnlyTouchedChunks passed 1000^5/4 elements,
+  which the 32-bit NumericAddressedRegisterInfo::nElements truncates, so the map
+  declared about 11 GB instead of 1000 TB. Fixed in this phase as DI-31's
+  recommended correction: the register now sits at a 1000 TB byte offset with 4
+  elements, and the case comment says so. The Test plan bullet was not
+  imprecise; the implementation of this test deviated from it, and the fault had
+  been recorded as acceptable rather than fixed. No other test touched.
+- DI-44 [ACCEPTED] DI-34 and DI-41 wording:
+  testChunkedBackdoorByteAlignedRegister uses a 4-byte pitch at byte offset 3
+  (the 2-byte pitch comes from the SIXTEEN_BIT register), while its comment
+  calls three bytes at offsets 0..2 'the low byte of a word'. Behaviour and
+  assertions are correct; only the comments are imprecise, so no another round
+  is needed.
