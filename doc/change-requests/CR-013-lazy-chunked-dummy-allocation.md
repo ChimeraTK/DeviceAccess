@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: TESTS PASSED (from IMPLEMENTATION REVIEWED)
+Status: READY TO IMPLEMENT (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -1029,3 +1029,44 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   (tests/scripts/testSharedDummyBackendPidManagement.sh) also verify/remove
   leftover chunk segments, as it already re-runs testVerifyCleanup, and keep the
   constraint that limits parallel execution of the two executables.
+- DI-38 [DEFECT] Two includes became dead through the change and clang-tidy-22
+  reports them as new misc-include-cleaner warnings, which the no-warnings
+  policy forbids (same class of problem as DI-20). 1) `#include <set>` in
+  backends/DummyBackend/include/DummyBackend.h: its only user was the removed
+  `_readOnlyAddresses` member (`std::set<std::pair<uint64_t, uint64_t>>`), and
+  the header no longer mentions `std::set` at all. 2) `#include <vector>` in
+  backends/SharedDummy/include/SharedDummyBackend.h: its only user was the
+  removed `std::vector<std::string> listNamedElements()` declaration; the header
+  now uses only `boost::interprocess::vector` (from containers/vector.hpp).
+  Remove both includes. No other new warnings were introduced: every other
+  warning on the changed files already exists at the baseline.
+- DI-39 [DEFECT] Untrue comment in
+  backends/DummyBackend/include/DummyRegisterAccessor.h, in the out-of-line
+  definition of `DummyBackend::getWholeBarRawAccessor`: "(and shared_from_this()
+  would be const here)". `getWholeBarRawAccessor` is a non-const member
+  function, and `BarContentsCompat::operator[]` reaches it through a non-const
+  `DummyBackend*`, so `shared_from_this()` would return an ordinary
+  `boost::shared_ptr<DeviceBackend>` (which is exactly what the accessor
+  constructor takes) and would not be const. The real reason for the no-op
+  deleter is that a backend need not be owned by a shared pointer at all: the
+  tests create stack instances, and `shared_from_this()` would throw
+  `boost::bad_weak_ptr` there. State that reason instead, so a maintainer does
+  not read a false constraint into the installed header.
+- DI-40 [DEFECT] Untrue comment in
+  tests/executables_src/testDummyRegisterAccessor.cpp, in
+  `testChunkedBackdoorLockingContract`: "The chunk materialisation takes the
+  same lock internally, so a self-locking accessor would deadlock here." The
+  chunk materialisation takes no lock: `DummyBackend::getChunk` and
+  `DummyBackendBase::transferChunked` are lock-free and the caller's buffer lock
+  is the only lock involved (the test uses a plain `DummyBackend`, not the
+  shared one, whose interprocess mutex would be taken by the backend's own
+  `read`/`write` only). The deadlock would come from an accessor which takes
+  `DummyBackend::mutex` itself while the caller already holds it; say that
+  instead.
+- DI-41 [ACCEPTED] Wording error in the comment of
+  `testChunkedBackdoorByteAlignedRegister` in
+  tests/executables_src/testDummyRegisterAccessor.cpp: "so the low byte of a
+  word at offset 0 (bytes 0..2) is zero" describes three bytes as one low byte.
+  The assertion (`word & 0x00ffffff == 0`) is correct, and the register's first
+  byte at offset 3 is covered as well, so only the wording is off; not worth
+  another round.
