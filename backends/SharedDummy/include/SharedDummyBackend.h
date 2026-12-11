@@ -20,7 +20,6 @@
 #include <string>
 #include <thread>
 #include <utility>
-#include <vector>
 
 // Define shared-memory compatible vector type and corresponding allocator
 using ShmemAllocator =

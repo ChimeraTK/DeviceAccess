@@ -778,7 +778,8 @@ void DummyRegisterTest::testChunkedBackdoorLockingContract() {
 #pragma GCC diagnostic pop
 
   // Several element accesses under the one caller-held lock, including a chunk materialisation on first write. The
-  // chunk materialisation takes the same lock internally, so a self-locking accessor would deadlock here.
+  // accessors take no lock themselves, so a self-locking accessor taking DummyBackend::mutex while the caller holds it
+  // would deadlock here.
   for(int i = 0; i < 3; ++i) {
     accessor[i] = int32_t(0x100 + i);
   }

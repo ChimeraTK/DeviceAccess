@@ -525,8 +525,9 @@ namespace ChimeraTK {
   /// Definition of the deprecated bar-contents compatibility shim. It is out of line, after DummyRegisterRawAccessor is
   /// complete, because DummyBackend's class definition cannot use the accessor type (it would be incomplete there).
   inline auto DummyBackend::getWholeBarRawAccessor(uint64_t bar) {
-    // Non-owning shared_ptr: the accessor is used immediately and BarContentsCompat's backend outlives it, so there is
-    // no need to share ownership (and shared_from_this() would be const here).
+    // Non-owning shared_ptr: the backend owns the storage and outlives the accessor, so no ownership is shared. The
+    // backend need not be owned by a shared pointer at all (tests create stack instances), so shared_from_this() would
+    // throw boost::bad_weak_ptr.
     return DummyRegisterRawAccessor<int32_t>(boost::shared_ptr<DummyBackend>(this, [](auto*) {}), bar);
   }
 
