@@ -257,6 +257,49 @@ void DummyRegisterTest::testRegisterAccessor() {
   BOOST_CHECK(accessor->accessChannel(0)[0] == 0);
   BOOST_CHECK(accessor->accessChannel(0)[9] == 99);
 
+  // The backdoor element proxy takes no lock: the caller holds the buffer lock around every element access. The
+  // ordinary accessor below takes the lock itself, so the lock is taken through the backdoor accessor instead and
+  // released before the ordinary accessor reads the memory back.
+  auto bufferLock = device->someRegister.getBufferLock();
+
+  // operator= of the element proxy
+  device->someRegister = 3;
+
+  // operator[] on the r.h.s. and l.h.s.
+  device->someRegister[0] = 666;
+  device->someRegister[9] = 999;
+  device->someRegister[1] = 111;
+  device->someRegister[2] = 222;
+  device->someRegister[3] = 333;
+  device->someRegister[4] = 444;
+  BOOST_CHECK(device->someRegister[0] == 666);
+  BOOST_CHECK(device->someRegister[9] == 999);
+  BOOST_CHECK(device->someRegister[1] == 111);
+  BOOST_CHECK(device->someRegister[2] == 222);
+  BOOST_CHECK(device->someRegister[3] == 333);
+  BOOST_CHECK(device->someRegister[4] == 444);
+
+  // increment and decrement operators of the element proxy
+  BOOST_CHECK(device->someRegister[1]++ == 111);
+  BOOST_CHECK(device->someRegister[2]-- == 222);
+  BOOST_CHECK(++device->someRegister[3] == 334);
+  BOOST_CHECK(--device->someRegister[4] == 443);
+  BOOST_CHECK(device->someRegister[1] == 112);
+  BOOST_CHECK(device->someRegister[2] == 221);
+  BOOST_CHECK(device->someRegister[3] == 334);
+  BOOST_CHECK(device->someRegister[4] == 443);
+
+  bufferLock.unlock();
+
+  // the backdoor accesses wrote into the backend's memory, which the ordinary accessor reads back
+  accessor->read();
+  BOOST_CHECK(accessor->accessChannel(0)[0] == 666);
+  BOOST_CHECK(accessor->accessChannel(0)[1] == 112);
+  BOOST_CHECK(accessor->accessChannel(0)[2] == 221);
+  BOOST_CHECK(accessor->accessChannel(0)[3] == 334);
+  BOOST_CHECK(accessor->accessChannel(0)[4] == 443);
+  BOOST_CHECK(accessor->accessChannel(0)[9] == 999);
+
   // close the device
   device->close();
 }

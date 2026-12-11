@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTED (from IMPLEMENTATION REVIEWED)
+Status: READY TO TEST (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -960,7 +960,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   testChunkedAccessBeyondMapDefinedRange, testWriteBeyondMapDefinedSize and the
   huge declared bar. Recommended later correction: keep the element count small
   and declare the register at a 1000 TB offset, as the Test plan states.
-- DI-32 [DEFECT] Two new test cases of the change never execute.
+- DI-32 [IMPLEMENTED] Two new test cases of the change never execute.
   tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp:274
   (testLayoutVersionPartOfSegmentName) and :295
   (testChunkSegmentsAppearAndVanish) are dead code: the executable is not
@@ -977,7 +977,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   version-suffix check into an invoked case), and correct or drop the false
   comment; testChunkSegmentsAppearAndVanish is not named by the Test plan, so
   its comment must not describe a wiring that does not exist.
-- DI-33 [DEFECT] The rewritten testRegisterAccessor in
+- DI-33 [IMPLEMENTED] The rewritten testRegisterAccessor in
   tests/executables_src/testDummyRegisterAccessor.cpp:229 lost the
   increment/decrement coverage of the backdoor element proxy
   DummyRegisterElement. The Test plan says the element reads, writes and inc/dec

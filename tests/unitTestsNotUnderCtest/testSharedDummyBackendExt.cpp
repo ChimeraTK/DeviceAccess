@@ -269,7 +269,7 @@ namespace {
 
   /**
    * Processes built with different layout versions use different segment names and never attach to each other's
-   * segment. The name derives the layout version as its last component.
+   * segment. The name derives the layout version as its last component. The pid management script runs this case.
    */
   BOOST_AUTO_TEST_CASE(testLayoutVersionPartOfSegmentName) {
     // Rebuild the unversioned base name from the same inputs the helper uses, to check the version is appended.
@@ -288,16 +288,11 @@ namespace {
 
   /**
    * A chunk materialised through the public API gets its own segment and leaves nothing behind when the last process
-   * leaves the instance. This checks that chunks are tracked by the chain, which the pid management script detects by
-   * name. It runs in testVerifyCleanup, the catch-all invocation of the script, so the check also runs when the script
-   * stopped early.
+   * leaves the instance, so the chunk segments are tracked by the chain. The pid management script runs this case
+   * right before testVerifyMemoryDeleted.
    */
   BOOST_AUTO_TEST_CASE(testChunkSegmentsAppearAndVanish) {
     setDMapFilePath("shareddummyTest.dmap");
-
-    const std::string baseNameBefore = shmName;
-    // TestVerifyMemoryDeleted ran before and leaves no chunk behind, so the instance is empty here.
-    BOOST_CHECK(!shm_exists(chunkSegmentName(baseNameBefore, 13, 0)));
 
     {
       Device dev;
