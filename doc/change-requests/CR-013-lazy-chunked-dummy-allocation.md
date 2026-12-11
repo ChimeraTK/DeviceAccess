@@ -918,10 +918,23 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   tests/executables_src/testDummyBackend.cpp:363 shows.
 - DI-28 [REJECTED] Invalid: DI-27 is resolved. In
   backends/DummyBackend/src/DummyBackend.cc the brace scope at lines 97-108
-  closes before `runWriteCallbackFunctionsForAddressRange()` at line 111, so
-  the lock is released when the write callbacks run, as at the baseline. The
-  claimed reproduction
-  `testWriteCallbackRunsWithoutBackendLock` in
+  closes before `runWriteCallbackFunctionsForAddressRange()` at line 111, so the
+  lock is released when the write callbacks run, as at the baseline. The claimed
+  reproduction `testWriteCallbackRunsWithoutBackendLock` in
   tests/executables_src/testDummyBackend.cpp:363 calls
   `writeRegisterWithoutCallback()` from the callback and would deadlock if the
   lock were held, so the report contradicts the code and the passing test.
+- DI-29 [DEFECT] tests/executables_src/testDummyBackend.cpp carries an
+  uncommitted, unplanned addition: the new test case
+  `testWriteCallbackRunsWithoutBackendLock` (symbol in
+  tests/executables_src/testDummyBackend.cpp, right after
+  `testWriteCallbackFunctions`). It is not named by any bullet of the Test plan,
+  is in no commit on the branch, and exists only as a working-tree change. The
+  playbook's "One change, one kind" and the implement procedure forbid changing
+  anything the specifications do not name, and tests are written in the
+  tests-write phase, not here. It was apparently added to support the
+  DI-27/DI-28 rejections, but those are already settled from the code itself:
+  the brace scope in `DummyBackend::write` is inherited from the baseline and
+  closes before `runWriteCallbackFunctionsForAddressRange()`, so the
+  callback-lock claim is verifiable without a new test. Remove the test case so
+  the tree holds only what the specifications name.
