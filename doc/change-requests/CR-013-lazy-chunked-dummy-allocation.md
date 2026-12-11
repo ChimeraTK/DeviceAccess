@@ -1114,3 +1114,36 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   calls three bytes at offsets 0..2 'the low byte of a word'. Behaviour and
   assertions are correct; only the comments are imprecise, so no another round
   is needed.
+- DI-45 [DEFECT] DI-42 is only partly resolved. The abort and the
+  std::terminate() reachable from a chunk or link segment vanishing while it is
+  followed are gone: SharedMemoryManager::findOrConstructChunk in
+  backends/SharedDummy/src/SharedMemoryManager.cc now maps a chunk segment only
+  when that mapping succeeds (the assert(chunk != nullptr) fast path is replaced
+  by a try-map-then-find), recreates a mapped or existing segment that carries
+  no CHUNK_SIZE big vector of SHARED_MEMORY_CHUNK_VECTOR_NAME, walkToTail and
+  removeAllChunks end the walk on a segment that vanishes instead of letting the
+  boost interprocess_exception escape, and appendToChain writes the successor
+  link through find_or_construct and rolls a failed link back as best effort. A
+  dangling link to a missing chunk is skipped by removeAllChunks
+  (testDanglingChainLinkIsToleratedOnCleanup passes). Verified: the script
+  repeated 8 times from a clean /dev/shm on this branch has no abort and no
+  terminate, and three back-to-back full `ctest -j8` runs fail only the
+  environmental testUioBackendUnified. Remaining: the robustness scenario still
+  fails intermittently, 1 of 8 script runs from a clean /dev/shm (baseline
+  a9868b60: 0 of 8) with 'boost::interprocess::interprocess_exception:
+  Interrupted system call' in testReadWrite followed by 'SharedDummyBackend:
+  stale lock detected, removing mutex...' and
+  'boost::interprocess::lock_exception' in
+  testChunkSegmentsAppearAndVanish/testVerifyCleanup, plus a chunk segment left
+  behind. The trigger is the SIGINT-delivered interprocess_exception in the
+  surviving testReadWrite process (pre-existing at the baseline in
+  SharedMemoryManager's lock acquisition and SharedDummyBackend's constructor),
+  which now happens while that process holds a SharedMemoryManager and cleans
+  up: the constructor recovery path removes the home segment and then the
+  named_mutex under a process which just acquired it, so that process re-locks a
+  fresh mutex of the new segment via the stale named_mutex binding and ends in
+  lock_exception. The fix has to make the recovery and the cleanup tolerate an
+  interrupted lock while another process keeps using the instance (e.g.
+  re-acquire the named_mutex from its name after a removal, or retry the
+  interrupted lock instead of treating it as a stale lock), without falling back
+  to std::terminate.
