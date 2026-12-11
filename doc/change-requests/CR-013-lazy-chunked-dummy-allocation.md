@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO TEST (from IMPLEMENTATION REVIEWED)
+Status: TESTS PASSED (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -960,7 +960,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   testChunkedAccessBeyondMapDefinedRange, testWriteBeyondMapDefinedSize and the
   huge declared bar. Recommended later correction: keep the element count small
   and declare the register at a 1000 TB offset, as the Test plan states.
-- DI-32 [IMPLEMENTED] Two new test cases of the change never execute.
+- DI-32 [DONE] Two new test cases of the change never execute.
   tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp:274
   (testLayoutVersionPartOfSegmentName) and :295
   (testChunkSegmentsAppearAndVanish) are dead code: the executable is not
@@ -977,7 +977,7 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   version-suffix check into an invoked case), and correct or drop the false
   comment; testChunkSegmentsAppearAndVanish is not named by the Test plan, so
   its comment must not describe a wiring that does not exist.
-- DI-33 [IMPLEMENTED] The rewritten testRegisterAccessor in
+- DI-33 [DONE] The rewritten testRegisterAccessor in
   tests/executables_src/testDummyRegisterAccessor.cpp:229 lost the
   increment/decrement coverage of the backdoor element proxy
   DummyRegisterElement. The Test plan says the element reads, writes and inc/dec
@@ -1012,3 +1012,20 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   half is fixed (std::string previousLinkHolder = tailName at
   SharedMemoryManager.cc:146). DI-18's premise is wrong, so no code change is
   needed, but the item should read REJECTED rather than DONE.
+- DI-37 [ACCEPTED] DI-25 recurrence, made more visible by the newly wired cases:
+  when ctest runs testSharedDummyBackend and testSharedDummyBackendPidManagement
+  together, they contend for the same SharedDummyBackend instance (same map
+  file, instance-id 1, user). Observed failure modes: 'Maximum number of
+  accessing members reached', 'Interrupted system call', and
+  boost::interprocess::lock_exception in testReadWrite,
+  testChunkSegmentsAppearAndVanish and testVerifyCleanup; the script reports
+  'Shared memory has not been cleaned up properly'. One such run left the home
+  segment plus one chunk segment in /dev/shm, which then poisoned the following
+  testSharedDummyBackend run. This is the contention already recorded in DI-25
+  (inherent to the test setup that the baseline shares, not a behaviour
+  regression): sequential runs of both tests, five of six consecutive full
+  parallel ctest runs and the isolated runs all pass. Recommended later
+  correction: make the script's cleanup hook
+  (tests/scripts/testSharedDummyBackendPidManagement.sh) also verify/remove
+  leftover chunk segments, as it already re-runs testVerifyCleanup, and keep the
+  constraint that limits parallel execution of the two executables.
