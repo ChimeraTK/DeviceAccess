@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: IMPLEMENTATION REVIEWED
+Status: IMPLEMENTED (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -960,3 +960,55 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   testChunkedAccessBeyondMapDefinedRange, testWriteBeyondMapDefinedSize and the
   huge declared bar. Recommended later correction: keep the element count small
   and declare the register at a 1000 TB offset, as the Test plan states.
+- DI-32 [DEFECT] Two new test cases of the change never execute.
+  tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp:274
+  (testLayoutVersionPartOfSegmentName) and :295
+  (testChunkSegmentsAppearAndVanish) are dead code: the executable is not
+  registered with ctest, and
+  tests/scripts/testSharedDummyBackendPidManagement.sh (lines 24, 139, 169)
+  invokes only Suite/testVerifyCleanup and Suite/testVerifyMemoryDeleted, so
+  neither case is ever run. This contradicts the Test-panel bullet of
+  testLayoutVersionPartOfSegmentName, which states the script runs its cases,
+  and the comment at testSharedDummyBackendExt.cpp:292, which claims the chunk
+  test runs inside testVerifyCleanup. The layout-version suffix requirement is
+  therefore asserted nowhere at run time
+  (tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp:281 is its only
+  assertion). Wire both cases into the pid-management script (or fold the
+  version-suffix check into an invoked case), and correct or drop the false
+  comment; testChunkSegmentsAppearAndVanish is not named by the Test plan, so
+  its comment must not describe a wiring that does not exist.
+- DI-33 [DEFECT] The rewritten testRegisterAccessor in
+  tests/executables_src/testDummyRegisterAccessor.cpp:229 lost the
+  increment/decrement coverage of the backdoor element proxy
+  DummyRegisterElement. The Test plan says the element reads, writes and inc/dec
+  assertions the old test made stay, but the new body uses the ordinary
+  one-dimensional accessor and contains no ++/-- on a backdoor element (the
+  baseline test exercised someRegister[1]++/-- and pre-inc/dec). No other test
+  covers DummyRegisterElement's inc/dec path (the inc/dec in
+  testChunkedBackdoorRawAccessorValueSemantics only covers
+  DummyRegisterRawElement), so the change's inc/dec-through-operator T()
+  behaviour is untested. Restore those assertions on a DummyRegisterAccessor
+  element, under the caller-held buffer lock.
+- DI-34 [ACCEPTED] Test plan, testChunkedBackdoorByteAlignedRegister: the bullet
+  says a register at an odd byte offset with a non-32-bit pitch. The implemented
+  MISALIGNED register has a 4-byte (32-bit) pitch at byte offset 3
+  (tests/executables_src/testDummyRegisterAccessor.cpp:50-61). The byte-granular
+  behaviour is covered by the odd offset and a 2-byte pitch by the SIXTEEN_BIT
+  register, so only the plan wording is imprecise; not worth another round.
+- DI-35 [ACCEPTED] Test plan, last bullet for
+  tests/unitTestsNotUnderCtest/testSharedDummyBackendExt.cpp says
+  testVerifyMemoryDeleted and testVerifyCleanup both assert the absence of the
+  derived chunk segments. testVerifyCleanup (line 239) is unchanged and asserts
+  nothing about chunk segments; only testVerifyMemoryDeleted (line 259) does,
+  together with the unplanned testChunkSegmentsAppearAndVanish. The intended
+  coverage exists, so the plan wording alone is off.
+- DI-36 [ACCEPTED] DI-18 is marked DONE although its first half was (correctly)
+  not applied: DummyBackend::write in
+  backends/DummyBackend/src/DummyBackend.cc:96-110 still keeps the brace scope
+  around the lock, checks and transferChunked. That scope is inherited from the
+  baseline and is required, because the mutex must be released before
+  runWriteCallbackFunctionsForAddressRange() runs (as DI-27/DI-28 also state);
+  removing it would hold the lock during the callbacks. Only the appendToChain
+  half is fixed (std::string previousLinkHolder = tailName at
+  SharedMemoryManager.cc:146). DI-18's premise is wrong, so no code change is
+  needed, but the item should read REJECTED rather than DONE.
