@@ -1147,3 +1147,41 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   re-acquire the named_mutex from its name after a removal, or retry the
   interrupted lock instead of treating it as a stale lock), without falling back
   to std::terminate.
+- DI-46 [DEFECT] DI-45 is not resolved. The crash/terminate part of DI-42
+  (segment or link vanishing while followed, std::terminate reachable from the
+  manager destructor) remains fixed in
+  backends/SharedDummy/src/SharedMemoryManager.cc (defensive chunk mapping in
+  findOrConstructChunk, walkToTail and removeAllChunks end the walk on a
+  vanishing segment, appendToChain writes the successor link through
+  find_or_construct and rolls it back best effort), and the full ctest suite now
+  passes apart from the environmental testUioBackendUnified (two back-to-back
+  ctest -j8 runs: 75/76, only testUioBackendUnified failed). The robustness
+  scenario, however, still fails intermittently exactly as DI-45 describes.
+  Measured with the script run directly 15 times from a clean /dev/shm: runs 7,
+  10 and 15 time out (rc=124, the test binary left in ~1000 'stale lock
+  detected' iterations) and leave one or two segment files behind. The captured
+  output (scripts/testSharedDummyBackendPidManagement.sh, 'Test removal of dead
+  processes from the PID list on deconstruction') shows the chain of events
+  claimed to be fixed: 'fatal error: ... testReadWrite:
+  boost::interprocess::interprocess_exception: Interrupted system call' in the
+  surviving KEEP_RUNNING process, followed by 'SharedDummyBackend: stale lock
+  detected, removing mutex...' repeated and then a hang, with the home segment
+  (and sometimes a chunk segment) left behind. Full ctest runs of
+  testSharedDummyBackendPidManagement also time out in about 3 of 15
+  repetitions. The retry and re-acquire fix DI-45 asks for is therefore still
+  not working: the interrupted lock of the surviving process still lands in the
+  stale-lock removal path of SharedMemoryManager::SharedMemoryManager in
+  backends/SharedDummy/src/SharedMemoryManager.cc, which removes the mutex out
+  from under the live process, and the process continues to leave its semaphore
+  and its pid-set entry behind. I did not find a correct fix within this
+  session: several attempts (re-binding the named_mutex by name, a signal-safe
+  retry lock over every lock site, removing the mutex only when the wait was not
+  interrupted, and a marker for a chain cleared by a concurrent process) either
+  did not stop the intermittency or introduced hangs in the first open of a
+  fresh instance, so I restored the tree to the minimal, spec-faithful state
+  above. The remaining problem needs the recovery and cleanup paths to be made
+  robust against an interrupted lock without falling back to std::terminate,
+  e.g. by re-acquiring the named_mutex from its name and by keeping the mutex
+  locked for the whole cleanup in
+  SharedDummyBackend::Shutdown/InterruptDispatcherInterface::~InterruptDispatcherInterface,
+  and it needs an interactive design decision rather than another blind round.
