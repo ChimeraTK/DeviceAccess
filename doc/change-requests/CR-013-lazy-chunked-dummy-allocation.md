@@ -8,7 +8,7 @@ backdoor accessors work byte-wise through value-semantic proxies.
 
 Baseline: a9868b60659fe59c05ba239d5d5eda9d520212ba
 
-Status: READY TO IMPLEMENT (from IMPLEMENTATION REVIEWED)
+Status: IN PROGRESS (from IMPLEMENTATION REVIEWED)
 
 ## Requirements
 
@@ -1185,3 +1185,53 @@ Location: include/Utilities.h (modified), src/Utilities.cpp (modified)
   locked for the whole cleanup in
   SharedDummyBackend::Shutdown/InterruptDispatcherInterface::~InterruptDispatcherInterface,
   and it needs an interactive design decision rather than another blind round.
+- DI-47 [DEFECT] DI-46 is not resolved although the tree now largely changes the
+  locking behaviour. The interrupted-lock path is actually addressed:
+  SharedDummyBackend.h gains SignalTolerantNamedMutex, which retries a
+  signal-interrupted wait instead of letting boost's interprocess_exception
+  surface, IpcNamedMutex in backends/SharedDummy/src/SharedMemoryManager.cc
+  derives from it so the constructor, the destructor and every lock site of
+  SharedDummyBackend.cc (setupBarContents, read, write,
+  ~InterruptDispatcherInterface, triggerInterrupt,
+  InterruptDispatcherThread::run) tolerate an interrupted wait, the stale-lock
+  path re-binds the mutex by name instead of named_mutex::remove plus goto, the
+  manager destructor and ~InterruptDispatcherInterface no longer call
+  std::terminate(), and the constructor recovery removes a mutex only when no
+  process holds it. Verified 9 back-to-back ctest -j8 runs (only
+  testSharedDummyBackendPidManagement and the environmental
+  testUioBackendUnified fail), no abort and no terminate in any script run, and
+  in a clean /dev/shm the script passes repeatedly as long as the shared memory
+  is removed between runs. Not resolved: the scenario the item names still fails
+  as soon as the surviving process leaves an instance behind (SIGINT arrives
+  before its constructor reached pidSet->emplace_back, so it exits with pidSet
+  size 1; InterruptDispatcherInterface::cleanupShm then drops that live pid's
+  semaphore, and the home segment, mutex and semaphore are removed under the
+  next process, which fails with an orphaned non-interrupted lock_exception or
+  with its chunk segments left behind: testChunkSegmentsAppearAndVanish,
+  testVerifyMemoryDeleted, testVerifyCleanup fail). The same key also changes
+  size when a process opens the dmap with the DummyBackend entity, so two
+  processes never join and whatever a surviving process holds is afterwards
+  removed by a third one. This needs the design decision the item asks for
+  (recovery must not drop live pids' semaphores; a process must not lose its
+  instance untracked; the key must be stable) and not another implementation
+  round.
+- DI-48 [FATAL] The Specifications name no type through which the interprocess
+  mutex is locked, so the bug that DI-42/DI-45/DI-46 describe cannot be stated
+  or fixed: today every lock site names boost::interprocess::named_mutex and an
+  interrupted wait throws, and the item's fix (retry, re-bind by name) requires
+  a wrapper. The implementation now locks through one; add it to the
+  SharedDummyBackend subsection. Replace `std::byte* getChunk(uint64_t bar,
+  uint64_t chunkIndex)` (new, private) by `template<typename MutexType> class
+  SignalTolerantNamedMutex` (new):
+  - Function-level wrapper of the mutex type, used as the lock type of a
+    `std::lock_guard`.
+  - `lock()` retries a wait that a delivered signal interrupts, because boost
+    raises `interprocess_exception` there although the mutex is still owned by
+    whoever holds it. A failed `try_lock()` after such an interruption reports a
+    mutex which is locked by nobody but cannot be acquired as its
+    `lock_exception` instead of waiting forever.
+  - `unlock()`, and the protected accessor `mutex()` through which a derived
+    wrapper reaches the wrapped type.
+  - Lives in the header, so the manager and the backend share it; every lock of
+    the interprocess mutex uses it.
+  - `std::byte* getChunk(uint64_t bar, uint64_t chunkIndex)` (new, private).
