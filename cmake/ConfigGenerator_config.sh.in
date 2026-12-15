@@ -1,0 +1,19 @@
+#!/bin/bash
+
+## Entry point of the config generator for this server config. The version of
+## the config generator to call is put into this template by cmake. The
+## directory this script is located in is passed as configuration and base
+## directory, so the script works from the cmake build directory as well as from
+## the installed server config directory. All arguments are passed on to the
+## config generator unchanged.
+
+config_generator_dir="@ConfigGenerator_DIR@"
+script_dir="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+
+if [[ ! -x "${config_generator_dir}/config" ]]; then
+  echo "The config generator was not found at '${config_generator_dir}/config'."
+  echo "Re-run the cmake configuration to use an available version."
+  exit 1
+fi
+
+exec "${config_generator_dir}/config" --config-dir "${script_dir}" --build-dir "${script_dir}" "$@"
