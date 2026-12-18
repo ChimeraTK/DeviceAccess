@@ -417,9 +417,13 @@ namespace ChimeraTK {
     DummyRegisterRawElement& operator-=(RawType rhs) { return operator=(get() - rhs); }
     DummyRegisterRawElement& operator*=(RawType rhs) { return operator=(get() * rhs); }
     template<typename RHS>
-    DummyRegisterRawElement& operator/=(RHS rhs) { return operator=(get() / rhs); }
+    DummyRegisterRawElement& operator/=(RHS rhs) {
+      return operator=(get() / rhs);
+    }
     template<typename RHS>
-    DummyRegisterRawElement& operator%=(RHS rhs) { return operator=(get() % rhs); }
+    DummyRegisterRawElement& operator%=(RHS rhs) {
+      return operator=(get() % rhs);
+    }
     // NOLINTNEXTLINE(hicpp-signed-bitwise)
     DummyRegisterRawElement& operator&=(RawType rhs) { return operator=(get() & rhs); }
     // NOLINTNEXTLINE(hicpp-signed-bitwise)
