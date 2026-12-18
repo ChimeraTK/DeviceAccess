@@ -37,6 +37,10 @@ Note that the special register do not get added to the \c RegisterCatalogue of t
   accessorToRORegister_madeWriteable.isWriteable();  // returns true
 \endcode
 
+\section dummy_backends_address_space The address space of the dummy backends
+
+The DummyBackends accept every address in every bar, whether the map file defines a register there or not. An access outside the map-defined range is not an error: it reads zeros and is allocated lazily in chunks like any other access. Tests which expect a ChimeraTK::logic_error for an out-of-range address therefore do not see it with the dummy backends.
+
 Next topic: \ref custom_backends
 
 */
